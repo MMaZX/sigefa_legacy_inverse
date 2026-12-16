@@ -48,7 +48,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 
 	private Button btnLimpiarSeleccion;
 
-	private ToolTip ayuda = new ToolTip();
+	private System.Windows.Forms.ToolTip ayuda = new System.Windows.Forms.ToolTip();
 
 	private Label txtNombreProducto;
 
