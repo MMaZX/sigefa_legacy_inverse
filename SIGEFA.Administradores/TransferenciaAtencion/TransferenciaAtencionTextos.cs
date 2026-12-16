@@ -14,6 +14,7 @@ public static class TransferenciaAtencionTextos
     public const string Aprobar = "AprobarTransferencia";
     public const string RegistrarRechazo = "RegistrarRechazo";
     public const string ActualizarRequerimiento = "ActualizarRequerimiento";
+    public const string Verificar = "VerificarRegistro";
     public const string Confirmar = "ConfirmarCambios";
 
     private const string FlechaSalida = "↓";
@@ -44,6 +45,7 @@ public static class TransferenciaAtencionTextos
         AgregarProductos(pasos, datos, FlechaIngreso, ClaveIngresoProducto);
         pasos.Add(new PasoOperacion(Aprobar, "Actualizar los datos de la transferencia", EstadoPaso.Pendiente));
         pasos.Add(new PasoOperacion(ActualizarRequerimiento, "Actualizar el estado del requerimiento de almacén", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(Verificar, "Verificar que quedó 1 salida y 1 ingreso con todos los productos", EstadoPaso.Pendiente));
         pasos.Add(new PasoOperacion(Confirmar, "Guardar todo junto en la base de datos", EstadoPaso.Pendiente));
         return pasos;
     }

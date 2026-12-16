@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MySql.Data.MySqlClient;
 using SIGEFA.Administradores.ReqVenta;
 using SIGEFA.Conexion;
@@ -196,10 +197,81 @@ public static class TransferenciaAtencionService
 
         avance.Terminar(TransferenciaAtencionTextos.ActualizarRequerimiento);
 
+        avance.Iniciar(TransferenciaAtencionTextos.Verificar);
+        VerificarRegistro(tx, datos);
+        avance.Terminar(TransferenciaAtencionTextos.Verificar);
+
         avance.Iniciar(TransferenciaAtencionTextos.Confirmar);
         return new ResultadoOperacion(
             true,
             "Transferencia aceptada. Se registraron la nota de salida " + codSalida + " y la nota de ingreso " + codIngreso + ".");
+    }
+
+    // Verificación con SQL plano, dentro de la misma transacción (lee lo que esta conexión acaba de escribir):
+    // exactamente 1 nota de salida y 1 de ingreso para la transferencia, con tantas líneas y la misma cantidad
+    // que la transferencia y que lo que mostraba la pantalla, y la transferencia ya marcada como atendida.
+    // Si algo no cuadra se lanza el error y la transacción se revierte: no queda nada guardado.
+    private static void VerificarRegistro(IConsultor tx, DatosAceptacionTransferencia datos)
+    {
+        Dictionary<string, object> fila = tx.Consultar(VerificacionSql, Parametros("codTrans", datos.CodTransferencia)).First();
+        var problemas = new List<string>();
+        int lineas = datos.Lineas.Count;
+        double cantidad = datos.Lineas.Sum(linea => linea.Cantidad);
+
+        Exigir(problemas, Entero(fila, "salidas") == 1, "notas de salida: " + Entero(fila, "salidas") + " (debe haber 1)");
+        Exigir(problemas, Entero(fila, "ingresos") == 1, "notas de ingreso: " + Entero(fila, "ingresos") + " (debe haber 1)");
+        Exigir(problemas, Entero(fila, "lineasTransferencia") == lineas, "productos de la transferencia: " + Entero(fila, "lineasTransferencia") + " (la pantalla tiene " + lineas + ")");
+        Exigir(problemas, Entero(fila, "lineasSalida") == lineas, "productos en la salida: " + Entero(fila, "lineasSalida") + " (deben ser " + lineas + ")");
+        Exigir(problemas, Entero(fila, "lineasIngreso") == lineas, "productos en el ingreso: " + Entero(fila, "lineasIngreso") + " (deben ser " + lineas + ")");
+        Exigir(problemas, Cerca(Decimal(fila, "cantidadTransferencia"), cantidad), "cantidad de la transferencia: " + Decimal(fila, "cantidadTransferencia") + " (la pantalla tiene " + cantidad + ")");
+        Exigir(problemas, Cerca(Decimal(fila, "cantidadSalida"), cantidad), "cantidad de la salida: " + Decimal(fila, "cantidadSalida") + " (debe ser " + cantidad + ")");
+        Exigir(problemas, Cerca(Decimal(fila, "cantidadIngreso"), cantidad), "cantidad del ingreso: " + Decimal(fila, "cantidadIngreso") + " (debe ser " + cantidad + ")");
+        Exigir(problemas, Entero(fila, "pendiente") == 0 && Entero(fila, "activa") == 1, "la transferencia no quedó aprobada");
+        Exigir(problemas, Entero(fila, "atendio") == datos.CodUsuarioAtiende, "no quedó registrado quién la atendió");
+
+        if (problemas.Count > 0)
+        {
+            throw new AtencionRechazadaException("La verificación final no cuadró: " + string.Join("; ", problemas) + ".");
+        }
+    }
+
+    // El mismo SQL sirve para revisar a mano cualquier transferencia: tools/transferencias/verificar-transferencia.sql.
+    private const string VerificacionSql =
+        "SELECT " +
+        "(SELECT COUNT(*) FROM notasalida WHERE codTransferecia = @codTrans) AS salidas, " +
+        "(SELECT COUNT(*) FROM notaingreso WHERE codTransferencia = @codTrans) AS ingresos, " +
+        "(SELECT COUNT(*) FROM detalletransferencia WHERE codTransDir = @codTrans) AS lineasTransferencia, " +
+        "(SELECT COUNT(*) FROM detallenotasalida d JOIN notasalida n ON n.codNotaSalida = d.codNotaSalida WHERE n.codTransferecia = @codTrans) AS lineasSalida, " +
+        "(SELECT COUNT(*) FROM detallenotaingreso d JOIN notaingreso n ON n.codNotaIngreso = d.codNotaIngreso WHERE n.codTransferencia = @codTrans) AS lineasIngreso, " +
+        "(SELECT IFNULL(SUM(cantidad), 0) FROM detalletransferencia WHERE codTransDir = @codTrans) AS cantidadTransferencia, " +
+        "(SELECT IFNULL(SUM(d.cantidad), 0) FROM detallenotasalida d JOIN notasalida n ON n.codNotaSalida = d.codNotaSalida WHERE n.codTransferecia = @codTrans) AS cantidadSalida, " +
+        "(SELECT IFNULL(SUM(d.cantidad), 0) FROM detallenotaingreso d JOIN notaingreso n ON n.codNotaIngreso = d.codNotaIngreso WHERE n.codTransferencia = @codTrans) AS cantidadIngreso, " +
+        "(SELECT pendiente + 0 FROM transferencia WHERE codTransDir = @codTrans) AS pendiente, " +
+        "(SELECT estado + 0 FROM transferencia WHERE codTransDir = @codTrans) AS activa, " +
+        "(SELECT userAtendio FROM transferencia WHERE codTransDir = @codTrans) AS atendio";
+
+    private static void Exigir(List<string> problemas, bool cuadra, string mensaje)
+    {
+        if (!cuadra)
+        {
+            problemas.Add(mensaje);
+        }
+    }
+
+    private static bool Cerca(double a, double b)
+    {
+        return Math.Abs(a - b) < 0.0005;
+    }
+
+    private static double Decimal(Dictionary<string, object> fila, string clave)
+    {
+        object valor;
+        if (fila == null || !fila.TryGetValue(clave, out valor) || valor == null || valor == DBNull.Value)
+        {
+            return 0;
+        }
+
+        return Convert.ToDouble(valor);
     }
 
     private static void ValidarDatos(DatosAceptacionTransferencia datos)

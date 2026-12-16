@@ -56,6 +56,10 @@ public class TransferenciaAtencionServiceTests
         public int IngresosPrevios;
         public bool ColumnaUnica = true;
         public int SinStockEnProducto = -1;
+        public int VerifSalidas = 1;
+        public int VerifIngresos = 1;
+        public double VerifCantidadIngreso = 7.0;
+        public int Atendido;
 
         public Consulta Consultar(string sql, object parametros = null)
         {
@@ -75,6 +79,11 @@ public class TransferenciaAtencionServiceTests
             if (procedimiento == "RechazarTransferencia")
             {
                 Activa = false;
+            }
+
+            if (procedimiento == "AgregarUsuarioAtendioTransferencia")
+            {
+                Atendido = Convert.ToInt32(((IDictionary<string, object>)parametros)["codUser"]);
             }
 
             return new ResultadoEjecucion(0, 1);
@@ -117,6 +126,11 @@ public class TransferenciaAtencionServiceTests
 
         private Dictionary<string, object> Responder(string sql, string procedimiento, IDictionary<string, object> parametros)
         {
+            if (sql.Contains("AS cantidadSalida"))
+            {
+                return FilaVerificacion();
+            }
+
             if (sql.Contains("FOR UPDATE"))
             {
                 return ExisteTransferencia ? FilaEstado() : null;
@@ -150,6 +164,25 @@ public class TransferenciaAtencionServiceTests
                 default:
                     return null;
             }
+        }
+
+        // Lo que la BD devolvería para la verificación final, con 2 líneas y 7 unidades en total.
+        private Dictionary<string, object> FilaVerificacion()
+        {
+            return new Dictionary<string, object>
+            {
+                { "salidas", VerifSalidas },
+                { "ingresos", VerifIngresos },
+                { "lineasTransferencia", 2 },
+                { "lineasSalida", 2 },
+                { "lineasIngreso", 2 },
+                { "cantidadTransferencia", 7.0 },
+                { "cantidadSalida", 7.0 },
+                { "cantidadIngreso", VerifCantidadIngreso },
+                { "pendiente", Pendiente ? 1 : 0 },
+                { "activa", Activa ? 1 : 0 },
+                { "atendio", Atendido },
+            };
         }
 
         private Dictionary<string, object> FilaEstado()
@@ -563,6 +596,7 @@ public class TransferenciaAtencionServiceTests
                 "        ↑  2 UNIDAD  PRODUCTO 1724",
                 "Actualizar los datos de la transferencia",
                 "Actualizar el estado del requerimiento de almacén",
+                "Verificar que quedó 1 salida y 1 ingreso con todos los productos",
                 "Guardar todo junto en la base de datos",
             },
             pasos.Select(paso => paso.Texto).ToArray());
@@ -602,6 +636,50 @@ public class TransferenciaAtencionServiceTests
         Assert.Equal(EstadoPaso.Error, progreso.Ultimo(TransferenciaAtencionTextos.ClaveSalidaProducto(1)).Estado);
         Assert.Equal(EstadoPaso.Pendiente, progreso.Ultimo(TransferenciaAtencionTextos.ClaveSalidaProducto(0)).Estado);
         Assert.Null(progreso.Ultimo(TransferenciaAtencionTextos.ClaveIngresoProducto(0)));
+    }
+
+    [Fact]
+    public void Aceptar_si_la_verificacion_final_encuentra_dos_salidas_revierte_todo()
+    {
+        var consultor = new ConsultorFalso { VerifSalidas = 2 };
+        var progreso = new ProgresoFalso();
+        TransaccionFalsa tx;
+
+        ResultadoOperacion resultado = Aceptar(consultor, Datos(), progreso, out tx);
+
+        Assert.False(resultado.Ok);
+        Assert.Equal(0, tx.Confirmadas);
+        Assert.Equal(1, tx.Revertidas);
+        Assert.Contains("La verificación final no cuadró", resultado.Mensaje);
+        Assert.Contains("notas de salida: 2 (debe haber 1)", resultado.Mensaje);
+        Assert.Equal(EstadoPaso.Error, progreso.Ultimo(TransferenciaAtencionTextos.Verificar).Estado);
+    }
+
+    [Fact]
+    public void Aceptar_si_la_cantidad_del_ingreso_no_coincide_revierte_todo()
+    {
+        var consultor = new ConsultorFalso { VerifCantidadIngreso = 6.0 };
+        TransaccionFalsa tx;
+
+        ResultadoOperacion resultado = Aceptar(consultor, Datos(), new ProgresoFalso(), out tx);
+
+        Assert.False(resultado.Ok);
+        Assert.Equal(1, tx.Revertidas);
+        Assert.Contains("cantidad del ingreso: 6", resultado.Mensaje);
+    }
+
+    [Fact]
+    public void Aceptar_verifica_antes_de_confirmar_y_con_la_misma_transaccion()
+    {
+        var consultor = new ConsultorFalso();
+        TransaccionFalsa tx;
+
+        Aceptar(consultor, Datos(), new ProgresoFalso(), out tx);
+
+        int verificacion = consultor.Llamadas.FindIndex(l => l.Sql.Contains("AS cantidadSalida"));
+        int aprobacion = consultor.Llamadas.FindIndex(l => l.Procedimiento == "AprobarTransferencia");
+        Assert.True(verificacion > aprobacion, "La verificación debe correr después de aprobar y antes de confirmar.");
+        Assert.Equal(CodTransferencia, Convert.ToInt32(consultor.Llamadas[verificacion].Parametros["codTrans"]));
     }
 
     // ------------------------------------------------------------------ rechazar
