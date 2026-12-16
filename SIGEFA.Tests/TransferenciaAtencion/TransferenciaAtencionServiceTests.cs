@@ -639,6 +639,40 @@ public class TransferenciaAtencionServiceTests
     }
 
     [Fact]
+    public void Aceptar_ok_cada_paso_listo_informa_sus_segundos()
+    {
+        var consultor = new ConsultorFalso();
+        var progreso = new ProgresoFalso();
+        TransaccionFalsa tx;
+
+        Aceptar(consultor, Datos(), progreso, out tx);
+
+        foreach (PasoOperacion paso in TransferenciaAtencionTextos.PasosAceptacion(Datos()))
+        {
+            PasoOperacion ultimo = progreso.Ultimo(paso.Clave);
+            Assert.True(ultimo.Segundos.HasValue, "Sin segundos en: " + paso.Texto);
+            Assert.True(ultimo.Segundos.Value >= 0, "Segundos negativos en: " + paso.Texto);
+        }
+
+        // Mientras corre no hay tiempo todavía: solo se informa al terminar el paso.
+        Assert.False(progreso.Pasos.First(p => p.Estado == EstadoPaso.EnCurso).Segundos.HasValue);
+    }
+
+    [Fact]
+    public void Aceptar_si_falla_los_pasos_revertidos_conservan_sus_segundos_y_el_que_fallo_tambien()
+    {
+        var consultor = new ConsultorFalso();
+        consultor.Excepciones["GuardaNotaIngreso"] = new InvalidOperationException("Lock wait timeout exceeded");
+        var progreso = new ProgresoFalso();
+        TransaccionFalsa tx;
+
+        Aceptar(consultor, Datos(), progreso, out tx);
+
+        Assert.True(progreso.Ultimo(TransferenciaAtencionTextos.RegistrarSalida).Segundos.HasValue);
+        Assert.True(progreso.Ultimo(TransferenciaAtencionTextos.RegistrarIngreso).Segundos.HasValue);
+    }
+
+    [Fact]
     public void Aceptar_si_la_verificacion_final_encuentra_dos_salidas_revierte_todo()
     {
         var consultor = new ConsultorFalso { VerifSalidas = 2 };

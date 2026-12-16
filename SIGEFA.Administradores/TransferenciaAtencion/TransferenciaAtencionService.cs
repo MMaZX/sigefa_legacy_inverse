@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using MySql.Data.MySqlClient;
 using SIGEFA.Administradores.ReqVenta;
@@ -51,6 +52,8 @@ public static class TransferenciaAtencionService
         private readonly IProgress<PasoOperacion> _progreso;
         private readonly IReadOnlyList<PasoOperacion> _catalogo;
         private readonly List<string> _hechos = new List<string>();
+        private readonly Dictionary<string, Stopwatch> _relojes = new Dictionary<string, Stopwatch>();
+        private readonly Dictionary<string, double> _segundos = new Dictionary<string, double>();
         private string _actual;
 
         public Avance(IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> catalogo)
@@ -62,12 +65,14 @@ public static class TransferenciaAtencionService
         public void Iniciar(string clave)
         {
             _actual = clave;
+            _relojes[clave] = Stopwatch.StartNew();
             Informar(clave, EstadoPaso.EnCurso, null);
         }
 
         public void Terminar(string clave)
         {
             _hechos.Add(clave);
+            Detener(clave);
             Informar(clave, EstadoPaso.Listo, null);
         }
 
@@ -80,7 +85,19 @@ public static class TransferenciaAtencionService
 
             if (_actual != null)
             {
+                Detener(_actual);
                 Informar(_actual, EstadoPaso.Error, detalle);
+            }
+        }
+
+        // Guarda cuánto tardó el paso; los pasos revertidos conservan su tiempo para que se vea cuánto costó cada uno.
+        private void Detener(string clave)
+        {
+            Stopwatch reloj;
+            if (_relojes.TryGetValue(clave, out reloj))
+            {
+                reloj.Stop();
+                _segundos[clave] = reloj.Elapsed.TotalSeconds;
             }
         }
 
@@ -100,7 +117,9 @@ public static class TransferenciaAtencionService
                 }
             }
 
-            _progreso.Report(new PasoOperacion(clave, texto, estado, detalle));
+            double segundos;
+            double? duracion = _segundos.TryGetValue(clave, out segundos) ? segundos : (double?)null;
+            _progreso.Report(new PasoOperacion(clave, texto, estado, detalle, duracion));
         }
     }
 

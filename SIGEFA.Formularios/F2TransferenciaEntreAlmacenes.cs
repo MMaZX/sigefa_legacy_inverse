@@ -923,7 +923,8 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 			TransferenciaAtencionTextos.PasosAceptacion(datos),
 			progreso => TransferenciaAtencionService.Aceptar(datos, progreso),
 			anchoExtra: 200,
-			altoExtra: 130);
+			altoExtra: 130,
+			mostrarTiempo: true);
 		if (resultado == null || !resultado.Ok)
 		{
 			return;
@@ -955,7 +956,8 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 			"Rechazando la transferencia...",
 			TransferenciaAtencionTextos.PasosRechazo(),
 			progreso => TransferenciaAtencionService.Rechazar(datos, progreso),
-			anchoExtra: 200);
+			anchoExtra: 200,
+			mostrarTiempo: true);
 		if (resultado == null || !resultado.Ok)
 		{
 			return;
@@ -973,14 +975,15 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 		IReadOnlyList<PasoOperacion> pasos,
 		Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo,
 		int anchoExtra = 0,
-		int altoExtra = 0)
+		int altoExtra = 0,
+		bool mostrarTiempo = false)
 	{
 		atendiendoTransferencia = true;
 		btnAprobar.Enabled = false;
 		btnRechazar.Enabled = false;
 		try
 		{
-			using (frmProgresoOperacion dialogo = new frmProgresoOperacion(titulo, texto, pasos.ToList(), trabajo, anchoExtra, altoExtra))
+			using (frmProgresoOperacion dialogo = new frmProgresoOperacion(titulo, texto, pasos.ToList(), trabajo, anchoExtra, altoExtra, mostrarTiempo))
 			{
 				dialogo.ShowDialog(this);
 				return dialogo.Resultado;

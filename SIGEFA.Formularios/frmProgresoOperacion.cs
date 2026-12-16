@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -17,6 +19,9 @@ public partial class frmProgresoOperacion : Form
     private readonly bool esModoSinPasos;
     private readonly int anchoExtra;
     private readonly int altoExtra;
+    private readonly bool mostrarTiempo;
+    private readonly Stopwatch reloj = new Stopwatch();
+    private ColumnHeader colTiempo;
 
     private bool terminado;
 
@@ -38,7 +43,8 @@ public partial class frmProgresoOperacion : Form
         IList<PasoOperacion> pasosIniciales,
         Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo,
         int anchoExtra = 0,
-        int altoExtra = 0)
+        int altoExtra = 0,
+        bool mostrarTiempo = false)
     {
         if (trabajo == null)
         {
@@ -53,6 +59,7 @@ public partial class frmProgresoOperacion : Form
         this.terminado = false;
         this.anchoExtra = Math.Max(0, anchoExtra);
         this.altoExtra = Math.Max(0, altoExtra);
+        this.mostrarTiempo = mostrarTiempo;
 
         InitializeComponent();
 
@@ -82,6 +89,7 @@ public partial class frmProgresoOperacion : Form
             lblTexto.Visible = false;
             pbMarquee.Visible = false;
             lvwPasos.Visible = true;
+            agregarColumnaTiempo();
 
             inicializarListaPasos();
             ClientSize = new Size(560 + anchoExtra, 320 + altoExtra);
@@ -119,6 +127,10 @@ public partial class frmProgresoOperacion : Form
             item.Tag = paso.Estado;
             item.SubItems.Add(obtenerTextoEstado(paso.Estado));
             item.SubItems.Add(paso.Detalle ?? string.Empty);
+            if (mostrarTiempo)
+            {
+                item.SubItems.Add(textoSegundos(paso.Segundos));
+            }
             aplicarColorEstado(item, paso.Estado);
 
             lvwPasos.Items.Add(item);
@@ -133,6 +145,7 @@ public partial class frmProgresoOperacion : Form
     private async void alMostrar(object sender, EventArgs e)
     {
         Progress<PasoOperacion> progreso = new Progress<PasoOperacion>(alRecibirProgreso);
+        reloj.Restart();
         try
         {
             ResultadoOperacion res = await Task.Run(() => trabajo(progreso));
@@ -144,6 +157,8 @@ public partial class frmProgresoOperacion : Form
             Resultado = new ResultadoOperacion(false, cadenaCausas);
         }
 
+        reloj.Stop();
+        agregarFilaTiempoTotal();
         if (Resultado.Ok)
         {
             alTerminarConExito();
@@ -179,6 +194,10 @@ public partial class frmProgresoOperacion : Form
             }
             item.SubItems[1].Text = obtenerTextoEstado(avance.Estado);
             item.SubItems[2].Text = avance.Detalle ?? string.Empty;
+            if (mostrarTiempo && item.SubItems.Count > 3 && avance.Segundos.HasValue)
+            {
+                item.SubItems[3].Text = textoSegundos(avance.Segundos);
+            }
             aplicarColorEstado(item, avance.Estado);
             item.EnsureVisible();
         }
@@ -188,6 +207,10 @@ public partial class frmProgresoOperacion : Form
             nuevoItem.Tag = avance.Estado;
             nuevoItem.SubItems.Add(obtenerTextoEstado(avance.Estado));
             nuevoItem.SubItems.Add(avance.Detalle ?? string.Empty);
+            if (mostrarTiempo)
+            {
+                nuevoItem.SubItems.Add(textoSegundos(avance.Segundos));
+            }
             aplicarColorEstado(nuevoItem, avance.Estado);
             lvwPasos.Items.Add(nuevoItem);
             if (!string.IsNullOrEmpty(avance.Clave))
@@ -196,6 +219,42 @@ public partial class frmProgresoOperacion : Form
             }
             nuevoItem.EnsureVisible();
         }
+    }
+
+    // Columna "Seg." entre Estado y Detalle; resta su ancho a Detalle para no obligar a desplazarse.
+    private void agregarColumnaTiempo()
+    {
+        if (!mostrarTiempo || colTiempo != null)
+        {
+            return;
+        }
+
+        colTiempo = new ColumnHeader { Text = "Seg.", Width = 60, TextAlign = HorizontalAlignment.Right };
+        lvwPasos.Columns.Add(colTiempo);
+        colTiempo.DisplayIndex = 2;
+        colDetalle.Width = Math.Max(80, colDetalle.Width - 70);
+    }
+
+    // Última fila: segundos que tardó todo, desde que empezó hasta que terminó (incluye el guardado final).
+    private void agregarFilaTiempoTotal()
+    {
+        if (!mostrarTiempo || esModoSinPasos)
+        {
+            return;
+        }
+
+        ListViewItem total = new ListViewItem("Tiempo total");
+        total.Font = new Font(lvwPasos.Font, FontStyle.Bold);
+        total.SubItems.Add(string.Empty);
+        total.SubItems.Add(string.Empty);
+        total.SubItems.Add(textoSegundos(reloj.Elapsed.TotalSeconds));
+        lvwPasos.Items.Add(total);
+        total.EnsureVisible();
+    }
+
+    private static string textoSegundos(double? segundos)
+    {
+        return segundos.HasValue ? segundos.Value.ToString("0.00", CultureInfo.CurrentCulture) + " s" : string.Empty;
     }
 
     private void alTerminarConExito()
