@@ -15,6 +15,8 @@ public partial class frmProgresoOperacion : Form
     private readonly Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo;
     private readonly Dictionary<string, ListViewItem> mapaPasos;
     private readonly bool esModoSinPasos;
+    private readonly int anchoExtra;
+    private readonly int altoExtra;
 
     private bool terminado;
 
@@ -34,7 +36,9 @@ public partial class frmProgresoOperacion : Form
         string titulo,
         string textoSinPasos,
         IList<PasoOperacion> pasosIniciales,
-        Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo)
+        Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo,
+        int anchoExtra = 0,
+        int altoExtra = 0)
     {
         if (trabajo == null)
         {
@@ -47,6 +51,8 @@ public partial class frmProgresoOperacion : Form
         this.mapaPasos = new Dictionary<string, ListViewItem>(StringComparer.OrdinalIgnoreCase);
         this.esModoSinPasos = pasosIniciales == null || pasosIniciales.Count == 0;
         this.terminado = false;
+        this.anchoExtra = Math.Max(0, anchoExtra);
+        this.altoExtra = Math.Max(0, altoExtra);
 
         InitializeComponent();
 
@@ -78,9 +84,11 @@ public partial class frmProgresoOperacion : Form
             lvwPasos.Visible = true;
 
             inicializarListaPasos();
-            ClientSize = new Size(560, 320);
-            btnCerrar.Location = new Point(424, 276);
-            btnCopiar.Location = new Point(16, 276);
+            ClientSize = new Size(560 + anchoExtra, 320 + altoExtra);
+            lvwPasos.Size = new Size(528 + anchoExtra, 250 + altoExtra);
+            colPaso.Width = colPaso.Width + anchoExtra;
+            btnCerrar.Location = new Point(424 + anchoExtra, 276 + altoExtra);
+            btnCopiar.Location = new Point(16, 276 + altoExtra);
         }
 
         txtDetalle.Visible = false;
@@ -261,11 +269,11 @@ public partial class frmProgresoOperacion : Form
         }
         else
         {
-            ClientSize = new Size(560, 470);
-            txtDetalle.Location = new Point(16, 276);
-            txtDetalle.Size = new Size(528, 140);
-            btnCopiar.Location = new Point(16, 426);
-            btnCerrar.Location = new Point(424, 426);
+            ClientSize = new Size(560 + anchoExtra, 470 + altoExtra);
+            txtDetalle.Location = new Point(16, 276 + altoExtra);
+            txtDetalle.Size = new Size(528 + anchoExtra, 140);
+            btnCopiar.Location = new Point(16, 426 + altoExtra);
+            btnCerrar.Location = new Point(424 + anchoExtra, 426 + altoExtra);
         }
     }
 

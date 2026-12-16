@@ -231,6 +231,8 @@ public class TransferenciaAtencionServiceTests
             CodSucursal = 1,
             AlmacenOrigen = 3,
             AlmacenDestino = 4,
+            NombreAlmacenOrigen = "ALMACEN D36-FR",
+            NombreAlmacenDestino = "ALMACEN G17-FR",
             CodTransaccion = 15,
             CodTipoDocumento = 14,
             CodSerie = 24,
@@ -253,6 +255,8 @@ public class TransferenciaAtencionServiceTests
         {
             CodProducto = codProducto,
             CodUnidad = 55,
+            Descripcion = "PRODUCTO " + codProducto,
+            Unidad = "UNIDAD",
             SerieLote = "0",
             Cantidad = cantidad,
             PrecioUnitario = precio,
@@ -339,7 +343,7 @@ public class TransferenciaAtencionServiceTests
 
         Aceptar(consultor, Datos(), progreso, out tx);
 
-        foreach (PasoOperacion paso in TransferenciaAtencionTextos.PasosAceptacion())
+        foreach (PasoOperacion paso in TransferenciaAtencionTextos.PasosAceptacion(Datos()))
         {
             Assert.Equal(EstadoPaso.Listo, progreso.Ultimo(paso.Clave).Estado);
         }
@@ -540,6 +544,64 @@ public class TransferenciaAtencionServiceTests
         Llamada ingreso = consultor.De("GuardaNotaIngreso").Single();
         Assert.Equal(4, Convert.ToInt32(ingreso.Parametros["almDest"]));
         Assert.Equal(CodTransferencia, Convert.ToInt32(ingreso.Parametros["codTrans"]));
+    }
+
+    [Fact]
+    public void Aceptar_muestra_un_paso_por_producto_en_la_salida_y_en_el_ingreso()
+    {
+        IReadOnlyList<PasoOperacion> pasos = TransferenciaAtencionTextos.PasosAceptacion(Datos());
+
+        Assert.Equal(
+            new[]
+            {
+                "¿La transferencia sigue pendiente?",
+                "Salida de ALMACEN D36-FR",
+                "        ↓  5 UNIDAD  PRODUCTO 10682",
+                "        ↓  2 UNIDAD  PRODUCTO 1724",
+                "Ingreso a ALMACEN G17-FR",
+                "        ↑  5 UNIDAD  PRODUCTO 10682",
+                "        ↑  2 UNIDAD  PRODUCTO 1724",
+                "Actualizar los datos de la transferencia",
+                "Actualizar el estado del requerimiento de almacén",
+                "Guardar todo junto en la base de datos",
+            },
+            pasos.Select(paso => paso.Texto).ToArray());
+        Assert.All(pasos, paso => Assert.Equal(EstadoPaso.Pendiente, paso.Estado));
+        Assert.Equal(pasos.Count, pasos.Select(paso => paso.Clave).Distinct().Count());
+    }
+
+    [Fact]
+    public void Aceptar_ok_cada_producto_pasa_por_en_curso_y_listo()
+    {
+        var consultor = new ConsultorFalso();
+        var progreso = new ProgresoFalso();
+        TransaccionFalsa tx;
+
+        Aceptar(consultor, Datos(), progreso, out tx);
+
+        foreach (string clave in new[]
+        {
+            TransferenciaAtencionTextos.ClaveSalidaProducto(0), TransferenciaAtencionTextos.ClaveSalidaProducto(1),
+            TransferenciaAtencionTextos.ClaveIngresoProducto(0), TransferenciaAtencionTextos.ClaveIngresoProducto(1),
+        })
+        {
+            List<EstadoPaso> estados = progreso.Pasos.Where(p => p.Clave == clave).Select(p => p.Estado).ToList();
+            Assert.Equal(new[] { EstadoPaso.EnCurso, EstadoPaso.Listo }, estados);
+        }
+    }
+
+    [Fact]
+    public void Aceptar_sin_stock_en_el_segundo_producto_deja_ese_en_error_y_el_primero_revertido()
+    {
+        var consultor = new ConsultorFalso { SinStockEnProducto = 1724 };
+        var progreso = new ProgresoFalso();
+        TransaccionFalsa tx;
+
+        Aceptar(consultor, Datos(), progreso, out tx);
+
+        Assert.Equal(EstadoPaso.Error, progreso.Ultimo(TransferenciaAtencionTextos.ClaveSalidaProducto(1)).Estado);
+        Assert.Equal(EstadoPaso.Pendiente, progreso.Ultimo(TransferenciaAtencionTextos.ClaveSalidaProducto(0)).Estado);
+        Assert.Null(progreso.Ultimo(TransferenciaAtencionTextos.ClaveIngresoProducto(0)));
     }
 
     // ------------------------------------------------------------------ rechazar

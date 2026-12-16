@@ -920,8 +920,10 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 		ResultadoOperacion resultado = EjecutarConPanel(
 			"Aceptando la transferencia",
 			"Aceptando la transferencia...",
-			TransferenciaAtencionTextos.PasosAceptacion(),
-			progreso => TransferenciaAtencionService.Aceptar(datos, progreso));
+			TransferenciaAtencionTextos.PasosAceptacion(datos),
+			progreso => TransferenciaAtencionService.Aceptar(datos, progreso),
+			anchoExtra: 200,
+			altoExtra: 130);
 		if (resultado == null || !resultado.Ok)
 		{
 			return;
@@ -952,7 +954,8 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 			"Rechazando la transferencia",
 			"Rechazando la transferencia...",
 			TransferenciaAtencionTextos.PasosRechazo(),
-			progreso => TransferenciaAtencionService.Rechazar(datos, progreso));
+			progreso => TransferenciaAtencionService.Rechazar(datos, progreso),
+			anchoExtra: 200);
 		if (resultado == null || !resultado.Ok)
 		{
 			return;
@@ -968,14 +971,16 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 		string titulo,
 		string texto,
 		IReadOnlyList<PasoOperacion> pasos,
-		Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo)
+		Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo,
+		int anchoExtra = 0,
+		int altoExtra = 0)
 	{
 		atendiendoTransferencia = true;
 		btnAprobar.Enabled = false;
 		btnRechazar.Enabled = false;
 		try
 		{
-			using (frmProgresoOperacion dialogo = new frmProgresoOperacion(titulo, texto, pasos.ToList(), trabajo))
+			using (frmProgresoOperacion dialogo = new frmProgresoOperacion(titulo, texto, pasos.ToList(), trabajo, anchoExtra, altoExtra))
 			{
 				dialogo.ShowDialog(this);
 				return dialogo.Resultado;
@@ -1002,6 +1007,8 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 			CodSucursal = frmLogin.iCodSucursal,
 			AlmacenOrigen = Convert.ToInt32(txtCodAlmacen.Text),
 			AlmacenDestino = Convert.ToInt32(cmbDestino.SelectedValue),
+			NombreAlmacenOrigen = txtOrigen.Text,
+			NombreAlmacenDestino = cmbDestino.Text,
 			CodTransaccion = tran.CodTransaccion,
 			CodTipoDocumento = doc.CodTipoDocumento,
 			CodSerie = Convert.ToInt32(txtcodserie.Text),
@@ -1027,6 +1034,8 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 		{
 			CodProducto = Convert.ToInt32(fila.Cells[codproducto.Name].Value),
 			CodUnidad = Convert.ToInt32(fila.Cells[codunidad.Name].Value),
+			Descripcion = Convert.ToString(fila.Cells[descripcion.Name].Value),
+			Unidad = Convert.ToString(fila.Cells[unidad.Name].Value),
 			SerieLote = Convert.ToString(fila.Cells[serielote.Name].Value) ?? "0",
 			Cantidad = Convert.ToDouble(fila.Cells[cantidad.Name].Value),
 			PrecioUnitario = Convert.ToDouble(fila.Cells[preciounit.Name].Value),

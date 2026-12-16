@@ -123,7 +123,7 @@ public static class TransferenciaAtencionService
         IProgress<PasoOperacion> progreso,
         Action<string> registrar = null)
     {
-        var avance = new Avance(progreso, TransferenciaAtencionTextos.PasosAceptacion());
+        var avance = new Avance(progreso, TransferenciaAtencionTextos.PasosAceptacion(datos));
         try
         {
             ResultadoOperacion hecho = transaccion(tx => AceptarDentro(tx, datos, avance));
@@ -172,11 +172,11 @@ public static class TransferenciaAtencionService
         avance.Terminar(TransferenciaAtencionTextos.Comprobar);
 
         avance.Iniciar(TransferenciaAtencionTextos.RegistrarSalida);
-        int codSalida = RegistrarSalida(tx, datos, usaColumnaUnica);
+        int codSalida = RegistrarSalida(tx, datos, usaColumnaUnica, avance);
         avance.Terminar(TransferenciaAtencionTextos.RegistrarSalida);
 
         avance.Iniciar(TransferenciaAtencionTextos.RegistrarIngreso);
-        int codIngreso = RegistrarIngreso(tx, datos, usaColumnaUnica);
+        int codIngreso = RegistrarIngreso(tx, datos, usaColumnaUnica, avance);
         avance.Terminar(TransferenciaAtencionTextos.RegistrarIngreso);
 
         avance.Iniciar(TransferenciaAtencionTextos.Aprobar);
@@ -297,7 +297,7 @@ public static class TransferenciaAtencionService
         return Entero(fila, "n") > 0;
     }
 
-    private static int RegistrarSalida(IConsultor tx, DatosAceptacionTransferencia datos, bool usaColumnaUnica)
+    private static int RegistrarSalida(IConsultor tx, DatosAceptacionTransferencia datos, bool usaColumnaUnica, Avance avance)
     {
         DateTime fecha = datos.Fecha.Date;
         Dictionary<string, object> fila = tx.Consultar(
@@ -327,9 +327,12 @@ public static class TransferenciaAtencionService
             throw new AtencionRechazadaException("No se pudo registrar la nota de salida de la transferencia.");
         }
 
-        foreach (LineaTransferencia linea in datos.Lineas)
+        for (int i = 0; i < datos.Lineas.Count; i++)
         {
-            GuardarDetalleSalida(tx, datos, codNota, linea);
+            string clave = TransferenciaAtencionTextos.ClaveSalidaProducto(i);
+            avance.Iniciar(clave);
+            GuardarDetalleSalida(tx, datos, codNota, datos.Lineas[i]);
+            avance.Terminar(clave);
         }
 
         MarcarUnica(tx, usaColumnaUnica, "notasalida", "codNotaSalida", codNota, datos.CodTransferencia);
@@ -366,7 +369,7 @@ public static class TransferenciaAtencionService
         }
     }
 
-    private static int RegistrarIngreso(IConsultor tx, DatosAceptacionTransferencia datos, bool usaColumnaUnica)
+    private static int RegistrarIngreso(IConsultor tx, DatosAceptacionTransferencia datos, bool usaColumnaUnica, Avance avance)
     {
         DateTime fecha = datos.Fecha.Date;
 
@@ -396,9 +399,12 @@ public static class TransferenciaAtencionService
             throw new AtencionRechazadaException("No se pudo registrar la nota de ingreso de la transferencia.");
         }
 
-        foreach (LineaTransferencia linea in datos.Lineas)
+        for (int i = 0; i < datos.Lineas.Count; i++)
         {
-            GuardarDetalleIngreso(tx, datos, codNota, linea);
+            string clave = TransferenciaAtencionTextos.ClaveIngresoProducto(i);
+            avance.Iniciar(clave);
+            GuardarDetalleIngreso(tx, datos, codNota, datos.Lineas[i]);
+            avance.Terminar(clave);
         }
 
         MarcarUnica(tx, usaColumnaUnica, "notaingreso", "codNotaIngreso", codNota, datos.CodTransferencia);

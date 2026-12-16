@@ -11,6 +11,11 @@ public sealed class LineaTransferencia
 
     public int CodUnidad { get; set; }
 
+    // Nombre del producto y de la unidad tal como los muestra la grilla; solo sirven para el panel de pasos.
+    public string Descripcion { get; set; } = string.Empty;
+
+    public string Unidad { get; set; } = string.Empty;
+
     public string SerieLote { get; set; } = "0";
 
     public double Cantidad { get; set; }
@@ -59,6 +64,11 @@ public sealed class DatosAceptacionTransferencia
     public int AlmacenOrigen { get; set; }
 
     public int AlmacenDestino { get; set; }
+
+    // Nombres de los almacenes; solo sirven para el panel de pasos.
+    public string NombreAlmacenOrigen { get; set; } = string.Empty;
+
+    public string NombreAlmacenDestino { get; set; } = string.Empty;
 
     public int CodTransaccion { get; set; }
 
