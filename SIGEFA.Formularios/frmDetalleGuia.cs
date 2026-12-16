@@ -762,7 +762,21 @@ public class frmDetalleGuia : Office2007Form
 		{
 			return;
 		}
-		if (BuscaProducto())
+		bool encontrado;
+		try
+		{
+			encontrado = BuscaProducto();
+		}
+		catch (Exception ex)
+		{
+			// Un error al buscar no debe llegar al cuadro "Excepción no controlada": se registra completo (con la
+			// línea si hay símbolos) y se avisa una sola vez con la causa.
+			SIGEFA.Administradores.ReqVenta.ReqVentaRegistroErrores.Registrar("Buscar producto en detalle | Referencia: " + txtReferencia.Text + " | Procede: " + Procede + " | " + ex);
+			e.Handled = true;
+			MessageBox.Show("No se pudo buscar el producto.\n\n" + ex.GetType().Name + ": " + ex.Message, "Buscar producto", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			return;
+		}
+		if (encontrado)
 		{
 			if (Procede == 3)
 			{
@@ -785,7 +799,7 @@ public class frmDetalleGuia : Office2007Form
 			if (Procede == 11)
 			{
 				frmRequerimiento form = (frmRequerimiento)Application.OpenForms["frmRequerimiento"];
-				if (form.codProd.Contains(pro.CodProducto) && Proceso == 1)
+				if (form != null && form.codProd.Contains(pro.CodProducto) && Proceso == 1)
 				{
 					MessageBox.Show("El Producto ya existe");
 					repetido = 1;
@@ -826,7 +840,7 @@ public class frmDetalleGuia : Office2007Form
 			if (Procede == 9)
 			{
 				frmTranferenciaDirecta form2 = (frmTranferenciaDirecta)Application.OpenForms["frmTranferenciaDirecta"];
-				if (form2.codProd.Contains(pro.CodProducto) && Proceso == 1)
+				if (form2 != null && form2.codProd.Contains(pro.CodProducto) && Proceso == 1)
 				{
 					MessageBox.Show("El Producto ya existe");
 					repetido = 1;
