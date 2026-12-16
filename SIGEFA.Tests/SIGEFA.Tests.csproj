@@ -61,4 +61,8 @@
   <ItemGroup>
     <Compile Include="..\SIGEFA.Administradores\PedidoPendiente\*.cs" Link="PedidoPendiente\%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- Aceptar y rechazar transferencias entre almacenes en una sola transaccion (usa Db y ReqVenta, ya enlazados) -->
+  <ItemGroup>
+    <Compile Include="..\SIGEFA.Administradores\TransferenciaAtencion\*.cs" Link="TransferenciaAtencion\%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
