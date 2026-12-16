@@ -27,15 +27,6 @@ public static class TransferenciaAtencionService
     private const string ColumnaUnica = "codTransferenciaUnica";
     private const int ErrorMySqlClaveDuplicada = 1062;
 
-    // Error de negocio (estado inválido, falta de stock): se informa tal cual y revierte la transacción.
-    private sealed class AtencionRechazadaException : Exception
-    {
-        public AtencionRechazadaException(string mensaje)
-            : base(mensaje)
-        {
-        }
-    }
-
     private sealed class EstadoTransferencia
     {
         public bool Existe;
@@ -43,84 +34,6 @@ public static class TransferenciaAtencionService
         public bool Activa;
         public string Atendio;
         public string FechaAtencion;
-    }
-
-    // Lleva el avance de los pasos para el diálogo. Si algo falla, los pasos ya "listos" se muestran de
-    // nuevo en Pendiente porque la transacción los revirtió.
-    private sealed class Avance
-    {
-        private readonly IProgress<PasoOperacion> _progreso;
-        private readonly IReadOnlyList<PasoOperacion> _catalogo;
-        private readonly List<string> _hechos = new List<string>();
-        private readonly Dictionary<string, Stopwatch> _relojes = new Dictionary<string, Stopwatch>();
-        private readonly Dictionary<string, double> _segundos = new Dictionary<string, double>();
-        private string _actual;
-
-        public Avance(IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> catalogo)
-        {
-            _progreso = progreso;
-            _catalogo = catalogo;
-        }
-
-        public void Iniciar(string clave)
-        {
-            _actual = clave;
-            _relojes[clave] = Stopwatch.StartNew();
-            Informar(clave, EstadoPaso.EnCurso, null);
-        }
-
-        public void Terminar(string clave)
-        {
-            _hechos.Add(clave);
-            Detener(clave);
-            Informar(clave, EstadoPaso.Listo, null);
-        }
-
-        public void Fallar(string detalle)
-        {
-            foreach (string clave in _hechos)
-            {
-                Informar(clave, EstadoPaso.Pendiente, "Se revirtió: no quedó guardado.");
-            }
-
-            if (_actual != null)
-            {
-                Detener(_actual);
-                Informar(_actual, EstadoPaso.Error, detalle);
-            }
-        }
-
-        // Guarda cuánto tardó el paso; los pasos revertidos conservan su tiempo para que se vea cuánto costó cada uno.
-        private void Detener(string clave)
-        {
-            Stopwatch reloj;
-            if (_relojes.TryGetValue(clave, out reloj))
-            {
-                reloj.Stop();
-                _segundos[clave] = reloj.Elapsed.TotalSeconds;
-            }
-        }
-
-        private void Informar(string clave, EstadoPaso estado, string detalle)
-        {
-            if (_progreso == null)
-            {
-                return;
-            }
-
-            string texto = clave;
-            foreach (PasoOperacion paso in _catalogo)
-            {
-                if (paso.Clave == clave)
-                {
-                    texto = paso.Texto;
-                }
-            }
-
-            double segundos;
-            double? duracion = _segundos.TryGetValue(clave, out segundos) ? segundos : (double?)null;
-            _progreso.Report(new PasoOperacion(clave, texto, estado, detalle, duracion));
-        }
     }
 
     // Acepta contra la base configurada. Corre dentro del Task.Run del diálogo.
@@ -152,7 +65,7 @@ public static class TransferenciaAtencionService
         }
         catch (Exception ex)
         {
-            return Fallo(avance, registrar, "Aceptar transferencia", datos == null ? 0 : datos.CodTransferencia, datos == null ? 0 : datos.CodUsuarioAtiende, ex);
+            return Fallo(avance, registrar, "aceptar la transferencia", datos == null ? 0 : datos.CodTransferencia, datos == null ? 0 : datos.CodUsuarioAtiende, ex);
         }
     }
 
@@ -171,7 +84,7 @@ public static class TransferenciaAtencionService
         }
         catch (Exception ex)
         {
-            return Fallo(avance, registrar, "Rechazar transferencia", datos == null ? 0 : datos.CodTransferencia, datos == null ? 0 : datos.CodUsuarioAtiende, ex);
+            return Fallo(avance, registrar, "rechazar la transferencia", datos == null ? 0 : datos.CodTransferencia, datos == null ? 0 : datos.CodUsuarioAtiende, ex);
         }
     }
 
@@ -181,7 +94,7 @@ public static class TransferenciaAtencionService
     {
         if (datos == null)
         {
-            throw new AtencionRechazadaException("No se recibieron los datos de la transferencia.");
+            throw new AtencionRechazadaException("Faltan los datos de la transferencia.");
         }
 
         avance.Iniciar(TransferenciaAtencionTextos.Comprobar);
@@ -223,7 +136,7 @@ public static class TransferenciaAtencionService
         avance.Iniciar(TransferenciaAtencionTextos.Confirmar);
         return new ResultadoOperacion(
             true,
-            "Transferencia aceptada. Se registraron la nota de salida " + codSalida + " y la nota de ingreso " + codIngreso + ".");
+            "Transferencia aceptada. Salida " + codSalida + " e ingreso " + codIngreso + " registrados.");
     }
 
     // Verificación con SQL plano, dentro de la misma transacción (lee lo que esta conexión acaba de escribir):
@@ -237,20 +150,20 @@ public static class TransferenciaAtencionService
         int lineas = datos.Lineas.Count;
         double cantidad = datos.Lineas.Sum(linea => linea.Cantidad);
 
-        Exigir(problemas, Entero(fila, "salidas") == 1, "notas de salida: " + Entero(fila, "salidas") + " (debe haber 1)");
-        Exigir(problemas, Entero(fila, "ingresos") == 1, "notas de ingreso: " + Entero(fila, "ingresos") + " (debe haber 1)");
-        Exigir(problemas, Entero(fila, "lineasTransferencia") == lineas, "productos de la transferencia: " + Entero(fila, "lineasTransferencia") + " (la pantalla tiene " + lineas + ")");
-        Exigir(problemas, Entero(fila, "lineasSalida") == lineas, "productos en la salida: " + Entero(fila, "lineasSalida") + " (deben ser " + lineas + ")");
-        Exigir(problemas, Entero(fila, "lineasIngreso") == lineas, "productos en el ingreso: " + Entero(fila, "lineasIngreso") + " (deben ser " + lineas + ")");
-        Exigir(problemas, Cerca(Decimal(fila, "cantidadTransferencia"), cantidad), "cantidad de la transferencia: " + Decimal(fila, "cantidadTransferencia") + " (la pantalla tiene " + cantidad + ")");
-        Exigir(problemas, Cerca(Decimal(fila, "cantidadSalida"), cantidad), "cantidad de la salida: " + Decimal(fila, "cantidadSalida") + " (debe ser " + cantidad + ")");
-        Exigir(problemas, Cerca(Decimal(fila, "cantidadIngreso"), cantidad), "cantidad del ingreso: " + Decimal(fila, "cantidadIngreso") + " (debe ser " + cantidad + ")");
-        Exigir(problemas, Entero(fila, "pendiente") == 0 && Entero(fila, "activa") == 1, "la transferencia no quedó aprobada");
-        Exigir(problemas, Entero(fila, "atendio") == datos.CodUsuarioAtiende, "no quedó registrado quién la atendió");
+        Exigir(problemas, Entero(fila, "salidas") == 1, "hay " + Entero(fila, "salidas") + " notas de salida (debe haber 1)");
+        Exigir(problemas, Entero(fila, "ingresos") == 1, "hay " + Entero(fila, "ingresos") + " notas de ingreso (debe haber 1)");
+        Exigir(problemas, Entero(fila, "lineasTransferencia") == lineas, "la transferencia tiene " + Entero(fila, "lineasTransferencia") + " productos (la pantalla muestra " + lineas + ")");
+        Exigir(problemas, Entero(fila, "lineasSalida") == lineas, "la salida tiene " + Entero(fila, "lineasSalida") + " productos (deben ser " + lineas + ")");
+        Exigir(problemas, Entero(fila, "lineasIngreso") == lineas, "el ingreso tiene " + Entero(fila, "lineasIngreso") + " productos (deben ser " + lineas + ")");
+        Exigir(problemas, Cerca(Decimal(fila, "cantidadTransferencia"), cantidad), "la cantidad de la transferencia es " + Decimal(fila, "cantidadTransferencia") + " (la pantalla muestra " + cantidad + ")");
+        Exigir(problemas, Cerca(Decimal(fila, "cantidadSalida"), cantidad), "la cantidad de la salida es " + Decimal(fila, "cantidadSalida") + " (debe ser " + cantidad + ")");
+        Exigir(problemas, Cerca(Decimal(fila, "cantidadIngreso"), cantidad), "la cantidad del ingreso es " + Decimal(fila, "cantidadIngreso") + " (debe ser " + cantidad + ")");
+        Exigir(problemas, Entero(fila, "pendiente") == 0 && Entero(fila, "activa") == 1, "la transferencia no quedó marcada como aceptada");
+        Exigir(problemas, Entero(fila, "atendio") == datos.CodUsuarioAtiende, "no quedó anotado quién la atendió");
 
         if (problemas.Count > 0)
         {
-            throw new AtencionRechazadaException("La verificación final no cuadró: " + string.Join("; ", problemas) + ".");
+            throw new AtencionRechazadaException("Al revisar, algo no cuadra: " + string.Join("; ", problemas) + ".");
         }
     }
 
@@ -297,17 +210,17 @@ public static class TransferenciaAtencionService
     {
         if (datos.CodTransferencia <= 0)
         {
-            throw new AtencionRechazadaException("La transferencia no tiene código.");
+            throw new AtencionRechazadaException("No se pudo identificar la transferencia.");
         }
 
         if (datos.CodUsuarioAtiende <= 0)
         {
-            throw new AtencionRechazadaException("No se supo quién autoriza la aceptación.");
+            throw new AtencionRechazadaException("Falta saber quién autoriza.");
         }
 
         if (datos.Lineas.Count == 0)
         {
-            throw new AtencionRechazadaException("La transferencia no tiene productos para aceptar.");
+            throw new AtencionRechazadaException("La transferencia no tiene productos.");
         }
     }
 
@@ -317,12 +230,12 @@ public static class TransferenciaAtencionService
         EstadoTransferencia estado = LeerEstadoBloqueado(tx, codTransferencia);
         if (!estado.Existe)
         {
-            throw new AtencionRechazadaException("La transferencia " + codTransferencia + " no existe.");
+            throw new AtencionRechazadaException("No se encontró la transferencia " + codTransferencia + ".");
         }
 
         if (!estado.Activa)
         {
-            throw new AtencionRechazadaException("Esta transferencia ya fue rechazada. No se puede aceptar.");
+            throw new AtencionRechazadaException("Esta transferencia ya fue rechazada.");
         }
 
         if (!estado.Pendiente)
@@ -368,14 +281,14 @@ public static class TransferenciaAtencionService
         if (salidas > 0)
         {
             throw new AtencionRechazadaException(
-                "Esta transferencia ya tiene " + salidas + " nota(s) de salida registrada(s). No se creará otra; avise a sistemas para revisarla.");
+                "Esta transferencia ya tiene " + salidas + " nota(s) de salida. No se creará otra: avise a sistemas.");
         }
 
         int ingresos = Contar(tx, "SELECT COUNT(*) AS n FROM notaingreso WHERE codTransferencia = @codTrans", codTransferencia);
         if (ingresos > 0)
         {
             throw new AtencionRechazadaException(
-                "Esta transferencia ya tiene " + ingresos + " nota(s) de ingreso registrada(s). No se creará otra; avise a sistemas para revisarla.");
+                "Esta transferencia ya tiene " + ingresos + " nota(s) de ingreso. No se creará otra: avise a sistemas.");
         }
     }
 
@@ -415,7 +328,7 @@ public static class TransferenciaAtencionService
         int codNota = Entero(fila, "newid");
         if (codNota <= 0)
         {
-            throw new AtencionRechazadaException("No se pudo registrar la nota de salida de la transferencia.");
+            throw new AtencionRechazadaException("No se pudo registrar la salida.");
         }
 
         for (int i = 0; i < datos.Lineas.Count; i++)
@@ -487,7 +400,7 @@ public static class TransferenciaAtencionService
         int codNota = Entero(fila, "newid");
         if (codNota <= 0)
         {
-            throw new AtencionRechazadaException("No se pudo registrar la nota de ingreso de la transferencia.");
+            throw new AtencionRechazadaException("No se pudo registrar el ingreso.");
         }
 
         for (int i = 0; i < datos.Lineas.Count; i++)
@@ -533,7 +446,7 @@ public static class TransferenciaAtencionService
                 "codUser", datos.CodUsuarioSesion)).First();
         if (Entero(fila, "newid") == 0)
         {
-            throw new AtencionRechazadaException("No se pudo guardar el producto " + linea.CodProducto + " en la nota de ingreso.");
+            throw new AtencionRechazadaException("No se pudo guardar el producto " + linea.CodProducto + " en el ingreso.");
         }
     }
 
@@ -557,23 +470,23 @@ public static class TransferenciaAtencionService
     {
         if (datos == null)
         {
-            throw new AtencionRechazadaException("No se recibieron los datos de la transferencia.");
+            throw new AtencionRechazadaException("Faltan los datos de la transferencia.");
         }
 
         avance.Iniciar(TransferenciaAtencionTextos.Comprobar);
         if (datos.CodTransferencia <= 0)
         {
-            throw new AtencionRechazadaException("La transferencia no tiene código.");
+            throw new AtencionRechazadaException("No se pudo identificar la transferencia.");
         }
 
         if (datos.CodUsuarioAtiende <= 0)
         {
-            throw new AtencionRechazadaException("No se supo quién autoriza el rechazo.");
+            throw new AtencionRechazadaException("Falta saber quién autoriza.");
         }
 
         if (string.IsNullOrWhiteSpace(datos.Motivo))
         {
-            throw new AtencionRechazadaException("Describa el motivo del rechazo.");
+            throw new AtencionRechazadaException("Escriba el motivo del rechazo.");
         }
 
         BloquearYValidarPendienteParaRechazo(tx, datos.CodTransferencia);
@@ -598,8 +511,29 @@ public static class TransferenciaAtencionService
 
         avance.Terminar(TransferenciaAtencionTextos.ActualizarRequerimiento);
 
+        avance.Iniciar(TransferenciaAtencionTextos.Verificar);
+        VerificarRechazo(tx, datos);
+        avance.Terminar(TransferenciaAtencionTextos.Verificar);
+
         avance.Iniciar(TransferenciaAtencionTextos.Confirmar);
         return new ResultadoOperacion(true, "Transferencia rechazada.");
+    }
+
+    // Revisión con SQL plano dentro de la transacción: la transferencia quedó rechazada, con su motivo y quién la atendió.
+    private static void VerificarRechazo(IConsultor tx, DatosRechazoTransferencia datos)
+    {
+        Dictionary<string, object> fila = tx.Consultar(
+            "SELECT 1 AS verifRechazo, t.estado + 0 AS activa, t.userAtendio AS atendio, " +
+            "IFNULL(t.decripcionRechazo, '') AS motivo FROM transferencia t WHERE t.codTransDir = @codTrans",
+            Parametros("codTrans", datos.CodTransferencia)).First();
+        var problemas = new List<string>();
+        Exigir(problemas, Entero(fila, "activa") == 0, "la transferencia no quedó marcada como rechazada");
+        Exigir(problemas, Entero(fila, "atendio") == datos.CodUsuarioAtiende, "no quedó anotado quién la atendió");
+        Exigir(problemas, Texto(fila, "motivo").Trim().Length > 0, "no quedó guardado el motivo");
+        if (problemas.Count > 0)
+        {
+            throw new AtencionRechazadaException("Al revisar, algo no cuadra: " + string.Join("; ", problemas) + ".");
+        }
     }
 
     // Rechazar solo tiene sentido sobre una transferencia pendiente y activa.
@@ -608,7 +542,7 @@ public static class TransferenciaAtencionService
         EstadoTransferencia estado = LeerEstadoBloqueado(tx, codTransferencia);
         if (!estado.Existe)
         {
-            throw new AtencionRechazadaException("La transferencia " + codTransferencia + " no existe.");
+            throw new AtencionRechazadaException("No se encontró la transferencia " + codTransferencia + ".");
         }
 
         if (!estado.Activa)
@@ -634,7 +568,7 @@ public static class TransferenciaAtencionService
     }
 
     // Texto para el usuario: un error de negocio va tal cual; uno técnico va con su causa exacta.
-    private static string Describir(string accion, Exception ex)
+    internal static string Describir(string accion, Exception ex)
     {
         if (ex is AtencionRechazadaException)
         {
@@ -649,7 +583,7 @@ public static class TransferenciaAtencionService
             return DescribirCodigo(accion, mysql.Message, mysql.Number, mysql.SqlState);
         }
 
-        return "No se pudo completar la operación (" + accion + "). No se guardó nada: se revirtió todo.\n\n" +
+        return "No se pudo " + accion + ". No se guardó nada.\n\n" +
                "Detalle técnico: " + ex.GetType().Name + ": " + ex.Message;
     }
 
@@ -660,11 +594,10 @@ public static class TransferenciaAtencionService
         bool esLaColumnaUnica = mensaje != null && (mensaje.Contains(ColumnaUnica) || mensaje.Contains("cod_transferencia_unica"));
         if (numero == ErrorMySqlClaveDuplicada && esLaColumnaUnica)
         {
-            return "Esta transferencia ya tiene sus notas registradas: otra persona (u otra ventana) la aceptó al mismo tiempo. " +
-                   "No se guardó nada de esta operación.\n\n" + tecnico;
+            return "Otra persona (u otra ventana) ya aceptó esta transferencia. No se guardó nada.\n\n" + tecnico;
         }
 
-        return "No se pudo completar la operación (" + accion + "). No se guardó nada: se revirtió todo.\n\n" + tecnico;
+        return "No se pudo " + accion + ". No se guardó nada.\n\n" + tecnico;
     }
 
     private static void Registrar(Action<string> registrar, string accion, int codTransferencia, int codUsuario, string mensaje)

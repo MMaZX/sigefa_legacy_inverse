@@ -105,3 +105,43 @@ public sealed class DatosRechazoTransferencia
 
     public string Motivo { get; set; } = string.Empty;
 }
+
+// Línea que viaja en la transferencia generada desde un requerimiento.
+public sealed class LineaGeneracion
+{
+    // Código de la línea del requerimiento (id_det_req_almacen).
+    public int CodDetalle { get; set; }
+
+    public int CodProducto { get; set; }
+
+    public int CodUnidad { get; set; }
+
+    // Cantidad a enviar en esta transferencia.
+    public double Cantidad { get; set; }
+
+    // Nombre del producto y de la unidad tal como los muestra la pantalla; solo sirven para el panel de pasos.
+    public string Descripcion { get; set; } = string.Empty;
+
+    public string Unidad { get; set; } = string.Empty;
+}
+
+// Datos para generar una transferencia directa desde un requerimiento de almacén (botón "Generar TD").
+// El servicio relee las cantidades pendientes dentro de la transacción: no confía en lo que mostraba la pantalla.
+public sealed class DatosGeneracionTransferencia
+{
+    public int CodRequerimiento { get; set; }
+
+    public int CodUsuario { get; set; }
+
+    public int AlmacenOrigen { get; set; }
+
+    public int AlmacenDestino { get; set; }
+
+    // Comentario ya armado por la pantalla (se recorta a 110 caracteres, como el legacy).
+    public string Comentario { get; set; } = string.Empty;
+
+    // Porcentaje de IGV de la configuración (18 para 18 %).
+    public double IgvPorcentaje { get; set; } = 18.0;
+
+    public List<LineaGeneracion> Lineas { get; } = new List<LineaGeneracion>();
+}

@@ -60,6 +60,7 @@ public class TransferenciaAtencionServiceTests
         public int VerifIngresos = 1;
         public double VerifCantidadIngreso = 7.0;
         public int Atendido;
+        public string VerifMotivo = "Sin stock en origen";
 
         public Consulta Consultar(string sql, object parametros = null)
         {
@@ -129,6 +130,17 @@ public class TransferenciaAtencionServiceTests
             if (sql.Contains("AS cantidadSalida"))
             {
                 return FilaVerificacion();
+            }
+
+            if (sql.Contains("AS verifRechazo"))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "verifRechazo", 1 },
+                    { "activa", Activa ? 1 : 0 },
+                    { "atendio", Atendido },
+                    { "motivo", VerifMotivo },
+                };
             }
 
             if (sql.Contains("FOR UPDATE"))
@@ -422,7 +434,7 @@ public class TransferenciaAtencionServiceTests
         ResultadoOperacion resultado = Aceptar(consultor, Datos(), new ProgresoFalso(), out tx);
 
         Assert.False(resultado.Ok);
-        Assert.Contains("no existe", resultado.Mensaje);
+        Assert.Contains("No se encontró la transferencia", resultado.Mensaje);
         Assert.Empty(consultor.Escrituras());
     }
 
@@ -587,17 +599,17 @@ public class TransferenciaAtencionServiceTests
         Assert.Equal(
             new[]
             {
-                "¿La transferencia sigue pendiente?",
+                "¿Sigue pendiente la transferencia?",
                 "Salida de ALMACEN D36-FR",
                 "        ↓  5 UNIDAD  PRODUCTO 10682",
                 "        ↓  2 UNIDAD  PRODUCTO 1724",
                 "Ingreso a ALMACEN G17-FR",
                 "        ↑  5 UNIDAD  PRODUCTO 10682",
                 "        ↑  2 UNIDAD  PRODUCTO 1724",
-                "Actualizar los datos de la transferencia",
-                "Actualizar el estado del requerimiento de almacén",
-                "Verificar que quedó 1 salida y 1 ingreso con todos los productos",
-                "Guardar todo junto en la base de datos",
+                "Marcar la transferencia como aceptada",
+                "Actualizar el requerimiento",
+                "Revisar que todo quedó bien",
+                "Guardar todo",
             },
             pasos.Select(paso => paso.Texto).ToArray());
         Assert.All(pasos, paso => Assert.Equal(EstadoPaso.Pendiente, paso.Estado));
@@ -684,8 +696,8 @@ public class TransferenciaAtencionServiceTests
         Assert.False(resultado.Ok);
         Assert.Equal(0, tx.Confirmadas);
         Assert.Equal(1, tx.Revertidas);
-        Assert.Contains("La verificación final no cuadró", resultado.Mensaje);
-        Assert.Contains("notas de salida: 2 (debe haber 1)", resultado.Mensaje);
+        Assert.Contains("Al revisar, algo no cuadra", resultado.Mensaje);
+        Assert.Contains("hay 2 notas de salida (debe haber 1)", resultado.Mensaje);
         Assert.Equal(EstadoPaso.Error, progreso.Ultimo(TransferenciaAtencionTextos.Verificar).Estado);
     }
 
@@ -699,7 +711,7 @@ public class TransferenciaAtencionServiceTests
 
         Assert.False(resultado.Ok);
         Assert.Equal(1, tx.Revertidas);
-        Assert.Contains("cantidad del ingreso: 6", resultado.Mensaje);
+        Assert.Contains("la cantidad del ingreso es 6", resultado.Mensaje);
     }
 
     [Fact]
@@ -731,10 +743,24 @@ public class TransferenciaAtencionServiceTests
         Assert.Equal(
             new[] { "RechazarTransferencia", "AgregarUsuarioAtendioTransferencia", "ActualizaCantidadPendienteReqAlmacen" },
             consultor.Escrituras());
+        Assert.Contains(consultor.Llamadas, l => l.Sql.Contains("AS verifRechazo"));
         foreach (Llamada llamada in consultor.Llamadas.Where(l => ArgumentosReales.ContainsKey(l.Procedimiento)))
         {
             Assert.Equal(ArgumentosReales[llamada.Procedimiento], ContarArgumentos(llamada.Sql, llamada.Procedimiento));
         }
+    }
+
+    [Fact]
+    public void Rechazar_si_la_revision_no_encuentra_el_motivo_revierte_todo()
+    {
+        var consultor = new ConsultorFalso { VerifMotivo = "" };
+        TransaccionFalsa tx;
+
+        ResultadoOperacion resultado = Rechazar(consultor, DatosRechazo(), new ProgresoFalso(), out tx);
+
+        Assert.False(resultado.Ok);
+        Assert.Equal(1, tx.Revertidas);
+        Assert.Contains("no quedó guardado el motivo", resultado.Mensaje);
     }
 
     [Fact]
@@ -804,12 +830,12 @@ public class TransferenciaAtencionServiceTests
     public void DescribirCodigo_clave_duplicada_de_la_columna_unica_dice_que_otra_persona_la_acepto()
     {
         string texto = TransferenciaAtencionService.DescribirCodigo(
-            "Aceptar transferencia",
+            "aceptar la transferencia",
             "Duplicate entry '20900' for key 'uq_notasalida_cod_transferencia_unica'",
             1062,
             "23000");
 
-        Assert.Contains("otra persona", texto);
+        Assert.Contains("Otra persona", texto);
         Assert.Contains("No se guardó nada", texto);
         Assert.Contains("MySQL 1062 (SqlState 23000)", texto);
         Assert.Contains("uq_notasalida_cod_transferencia_unica", texto);
@@ -819,20 +845,20 @@ public class TransferenciaAtencionServiceTests
     public void DescribirCodigo_otro_error_muestra_numero_sqlstate_y_mensaje_sin_inventar_causa()
     {
         string texto = TransferenciaAtencionService.DescribirCodigo(
-            "Aceptar transferencia", "Lock wait timeout exceeded; try restarting transaction", 1205, "HY000");
+            "aceptar la transferencia", "Lock wait timeout exceeded; try restarting transaction", 1205, "HY000");
 
-        Assert.DoesNotContain("otra persona", texto);
+        Assert.DoesNotContain("Otra persona", texto);
         Assert.Contains("MySQL 1205 (SqlState HY000): Lock wait timeout exceeded", texto);
-        Assert.Contains("se revirtió todo", texto);
+        Assert.Contains("No se pudo aceptar la transferencia. No se guardó nada.", texto);
     }
 
     [Fact]
     public void DescribirCodigo_clave_duplicada_de_otra_clave_no_se_confunde_con_la_transferencia()
     {
         string texto = TransferenciaAtencionService.DescribirCodigo(
-            "Aceptar transferencia", "Duplicate entry '001-005147' for key 'serie_numdoc'", 1062, "23000");
+            "aceptar la transferencia", "Duplicate entry '001-005147' for key 'serie_numdoc'", 1062, "23000");
 
-        Assert.DoesNotContain("otra persona", texto);
+        Assert.DoesNotContain("Otra persona", texto);
         Assert.Contains("serie_numdoc", texto);
     }
 

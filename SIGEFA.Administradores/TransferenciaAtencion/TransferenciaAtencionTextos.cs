@@ -37,16 +37,16 @@ public static class TransferenciaAtencionTextos
     {
         var pasos = new List<PasoOperacion>
         {
-            new PasoOperacion(Comprobar, "¿La transferencia sigue pendiente?", EstadoPaso.Pendiente),
+            new PasoOperacion(Comprobar, "¿Sigue pendiente la transferencia?", EstadoPaso.Pendiente),
             new PasoOperacion(RegistrarSalida, "Salida de " + Nombre(datos == null ? null : datos.NombreAlmacenOrigen, "el almacén de origen"), EstadoPaso.Pendiente),
         };
         AgregarProductos(pasos, datos, FlechaSalida, ClaveSalidaProducto);
         pasos.Add(new PasoOperacion(RegistrarIngreso, "Ingreso a " + Nombre(datos == null ? null : datos.NombreAlmacenDestino, "el almacén de destino"), EstadoPaso.Pendiente));
         AgregarProductos(pasos, datos, FlechaIngreso, ClaveIngresoProducto);
-        pasos.Add(new PasoOperacion(Aprobar, "Actualizar los datos de la transferencia", EstadoPaso.Pendiente));
-        pasos.Add(new PasoOperacion(ActualizarRequerimiento, "Actualizar el estado del requerimiento de almacén", EstadoPaso.Pendiente));
-        pasos.Add(new PasoOperacion(Verificar, "Verificar que quedó 1 salida y 1 ingreso con todos los productos", EstadoPaso.Pendiente));
-        pasos.Add(new PasoOperacion(Confirmar, "Guardar todo junto en la base de datos", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(Aprobar, "Marcar la transferencia como aceptada", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(ActualizarRequerimiento, "Actualizar el requerimiento", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(Verificar, "Revisar que todo quedó bien", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(Confirmar, "Guardar todo", EstadoPaso.Pendiente));
         return pasos;
     }
 
@@ -54,11 +54,44 @@ public static class TransferenciaAtencionTextos
     {
         return new List<PasoOperacion>
         {
-            new PasoOperacion(Comprobar, "¿La transferencia sigue pendiente?", EstadoPaso.Pendiente),
+            new PasoOperacion(Comprobar, "¿Sigue pendiente la transferencia?", EstadoPaso.Pendiente),
             new PasoOperacion(RegistrarRechazo, "Marcar la transferencia como rechazada", EstadoPaso.Pendiente),
-            new PasoOperacion(ActualizarRequerimiento, "Actualizar el estado del requerimiento de almacén", EstadoPaso.Pendiente),
-            new PasoOperacion(Confirmar, "Guardar todo junto en la base de datos", EstadoPaso.Pendiente),
+            new PasoOperacion(ActualizarRequerimiento, "Actualizar el requerimiento", EstadoPaso.Pendiente),
+            new PasoOperacion(Verificar, "Revisar que todo quedó bien", EstadoPaso.Pendiente),
+            new PasoOperacion(Confirmar, "Guardar todo", EstadoPaso.Pendiente),
         };
+    }
+
+    // Pasos de "Generar TD" desde un requerimiento: una línea por producto que viaja en la transferencia.
+    public const string PrepararGeneracion = "PrepararGeneracion";
+    public const string CrearTransferencia = "CrearTransferencia";
+    private const string FlechaTransferencia = "→";
+
+    public static string ClaveProductoTransferencia(int indice)
+    {
+        return "ProductoTransferencia:" + indice;
+    }
+
+    public static IReadOnlyList<PasoOperacion> PasosGeneracion(DatosGeneracionTransferencia datos)
+    {
+        var pasos = new List<PasoOperacion>
+        {
+            new PasoOperacion(Comprobar, "¿El requerimiento sigue disponible?", EstadoPaso.Pendiente),
+            new PasoOperacion(PrepararGeneracion, "Tomar el número de la transferencia", EstadoPaso.Pendiente),
+            new PasoOperacion(CrearTransferencia, "Crear la transferencia", EstadoPaso.Pendiente),
+        };
+        if (datos != null)
+        {
+            for (int i = 0; i < datos.Lineas.Count; i++)
+            {
+                pasos.Add(new PasoOperacion(ClaveProductoTransferencia(i), TextoProducto(FlechaTransferencia, datos.Lineas[i]), EstadoPaso.Pendiente));
+            }
+        }
+
+        pasos.Add(new PasoOperacion(ActualizarRequerimiento, "Actualizar el requerimiento", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(Verificar, "Revisar que todo quedó bien", EstadoPaso.Pendiente));
+        pasos.Add(new PasoOperacion(Confirmar, "Guardar todo", EstadoPaso.Pendiente));
+        return pasos;
     }
 
     // Texto de la línea de un producto: flecha, cantidad con su unidad y nombre del producto.
@@ -68,6 +101,17 @@ public static class TransferenciaAtencionTextos
         string unidad = string.IsNullOrWhiteSpace(linea.Unidad) ? string.Empty : " " + linea.Unidad.Trim();
         string nombre = string.IsNullOrWhiteSpace(linea.Descripcion) ? "producto " + linea.CodProducto : linea.Descripcion.Trim();
         return Sangria + flecha + "  " + cantidad + unidad + "  " + nombre;
+    }
+
+    public static string TextoProducto(string flecha, LineaGeneracion linea)
+    {
+        return TextoProducto(flecha, new LineaTransferencia
+        {
+            CodProducto = linea.CodProducto,
+            Descripcion = linea.Descripcion,
+            Unidad = linea.Unidad,
+            Cantidad = linea.Cantidad,
+        });
     }
 
     private static void AgregarProductos(
