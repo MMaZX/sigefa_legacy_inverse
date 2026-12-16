@@ -25,6 +25,7 @@ internal sealed class BotonActualizaciones : Button
     private readonly ToolTip ayuda = new ToolTip();
     private ResultadoConsultaActualizacion ultimo;
     private bool consultando;
+    private bool sinLauncher;
     private UrgenciaBotonActualizacion urgencia = UrgenciaBotonActualizacion.Ninguna;
     private bool encima;
     private bool faseAlerta;
@@ -56,21 +57,28 @@ internal sealed class BotonActualizaciones : Button
         };
     }
 
-    // Lo deja instalado sobre la ventana principal. Si SIGEFA no fue instalado por el launcher no hace nada.
+    // Lo deja instalado sobre la ventana principal, con o sin launcher. Sin launcher el boton se ve igual pero no
+    // busca solo: al hacer clic explica por que esta copia no puede actualizarse.
     public static void Instalar(Form ventana)
     {
-        if (!ActualizacionCliente.Disponible)
-        {
-            return;
-        }
         var boton = new BotonActualizaciones();
+        boton.sinLauncher = !ActualizacionCliente.Disponible;
         ventana.Controls.Add(boton);
         boton.Reubicar();
         boton.BringToFront();
         ventana.Resize += (emisor, e) => boton.Reubicar();
         ventana.Shown += (emisor, e) => boton.BringToFront();
+        if (boton.sinLauncher)
+        {
+            boton.ayuda.SetToolTip(boton, TextoSinLauncher);
+            return;
+        }
         boton.sondeo.Start();
     }
+
+    private const string TextoSinLauncher =
+        "Esta copia de SIGEFA no fue abierta desde el launcher, por eso no puede buscar ni instalar actualizaciones.\n\n"
+        + "Ábrala con el acceso directo de SIGEFA (el launcher) para recibir las nuevas versiones.";
 
     protected override void OnSizeChanged(EventArgs e)
     {
@@ -112,6 +120,11 @@ internal sealed class BotonActualizaciones : Button
     protected override void OnClick(EventArgs e)
     {
         base.OnClick(e);
+        if (sinLauncher)
+        {
+            MessageBox.Show(FindForm(), TextoSinLauncher, "Buscar Actualizaciones", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         if (ultimo != null && ultimo.Estado != EstadoActualizacion.AlDia)
         {
             ActualizacionCliente.OfrecerActualizar(FindForm(), MensajeActualizar(ultimo));
