@@ -13,6 +13,7 @@ using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
 using SIGEFA.Administradores;
 using SIGEFA.Administradores.ReqVenta;
+using SIGEFA.Administradores.TransferenciaAtencion;
 using SIGEFA.Entidades;
 using SIGEFA.Properties;
 using SIGEFA.Reportes;
@@ -1351,6 +1352,12 @@ public class frmReqAlmacen : Form
 
 	private void BtnGenerarTD_Click(object sender, EventArgs e)
 	{
+		if (generandoTD)
+		{
+			return;
+		}
+		bool rutaNueva = UsarRutaNuevaGenerarTD();
+		generandoTD = rutaNueva;
 		try
 		{
 			frmInterReqAlmTransf form = new frmInterReqAlmTransf();
@@ -1359,6 +1366,11 @@ public class frmReqAlmacen : Form
 			form.ShowDialog();
 			if (form.DialogResult != DialogResult.OK)
 			{
+				return;
+			}
+			if (rutaNueva)
+			{
+				GenerarTDRutaNueva();
 				return;
 			}
 			clsSerie ser2 = admSerie.BuscaSeriexDocumento(14, req_alm.CodAlmacenDespacho);
@@ -1400,6 +1412,116 @@ public class frmReqAlmacen : Form
 		{
 			MessageBox.Show(ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Hand);
 		}
+		finally
+		{
+			generandoTD = false;
+		}
+	}
+
+	private bool generandoTD;
+
+	// Ruta nueva (VentaCierreRuta=nueva): Generar TD corre en una sola transacción, con bloqueo del requerimiento,
+	// en segundo plano y con el diálogo de pasos. La ruta legacy queda intacta.
+	private static bool UsarRutaNuevaGenerarTD()
+	{
+		return ConfigurationManager.AppSettings["VentaCierreRuta"] == "nueva";
+	}
+
+	private void GenerarTDRutaNueva()
+	{
+		DatosGeneracionTransferencia datos = ExtraerDatosGeneracionTD();
+		if (datos.Lineas.Count == 0)
+		{
+			MessageBox.Show("No hay cantidades para enviar.", "Generar transferencia", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			return;
+		}
+
+		ResultadoOperacion resultado;
+		BtnGenerarTD.Enabled = false;
+		try
+		{
+			using (frmProgresoOperacion dialogo = new frmProgresoOperacion(
+				"Generando la transferencia",
+				"Generando la transferencia...",
+				TransferenciaAtencionTextos.PasosGeneracion(datos).ToList(),
+				progreso => TransferenciaGeneracionService.Generar(datos, progreso),
+				200,
+				130,
+				true))
+			{
+				dialogo.ShowDialog(this);
+				resultado = dialogo.Resultado;
+			}
+		}
+		finally
+		{
+			BtnGenerarTD.Enabled = true;
+		}
+
+		if (resultado == null || !resultado.Ok)
+		{
+			return;
+		}
+
+		recargarPagina(1);
+	}
+
+	// Lee la pantalla en el hilo de la interfaz sin tocar el campo transfer ni las celdas de la grilla:
+	// el servicio relee lo pendiente en la base y la página se recarga al terminar.
+	private DatosGeneracionTransferencia ExtraerDatosGeneracionTD()
+	{
+		DatosGeneracionTransferencia datos = new DatosGeneracionTransferencia
+		{
+			CodRequerimiento = req_alm.Codigo,
+			AlmacenOrigen = req_alm.CodAlmacenDespacho,
+			AlmacenDestino = req_alm.CodAlmacenSolicitante,
+			CodUsuario = frmLogin.iCodUser,
+			IgvPorcentaje = frmLogin.Configuracion.IGV,
+			Comentario = ((req_alm.ComentarioSolicitante == "") ? "" : ("Comentario de Almacen Destino:\n" + req_alm.ComentarioSolicitante)) + "\n" + ((req_alm.ComentarioDespacho == "") ? "" : ("\nComentario de Almacen Origen:\n" + req_alm.ComentarioDespacho))
+		};
+		if (TipoReq == 1 && dataCtdadGenerarTrans != null)
+		{
+			foreach (DataRow fila in dataCtdadGenerarTrans.Rows)
+			{
+				double cantidad = Convert.ToDouble(fila.Field<object>("cantidad") ?? ((object)0));
+				if (cantidad > 0.0)
+				{
+					datos.Lineas.Add(LineaGeneracionDesdeGrilla(Convert.ToInt32(fila.Field<object>("codDetalle")), cantidad));
+				}
+			}
+		}
+		if (TipoReq != 2)
+		{
+			return datos;
+		}
+		foreach (GridViewRowInfo filaRGV in rgvDetalleRequerimiento.Rows)
+		{
+			double cantidad = Convert.ToDouble(filaRGV.Cells["colCtdadRequerimiento"].Value ?? ((object)0));
+			if (cantidad > 0.0)
+			{
+				datos.Lineas.Add(LineaGeneracionDesdeGrilla(Convert.ToInt32(filaRGV.Cells["colCodDetalle"].Value), cantidad));
+			}
+		}
+		return datos;
+	}
+
+	private LineaGeneracion LineaGeneracionDesdeGrilla(int codDetalle, double cantidad)
+	{
+		List<GridViewRowInfo> encontrado = Enumerable.Where<GridViewRowInfo>(rgvDetalleRequerimiento.Rows.AsEnumerable(), (Func<GridViewRowInfo, bool>)((GridViewRowInfo x) => Convert.ToInt32(x.Cells["colCodDetalle"].Value) == codDetalle)).ToList();
+		if (encontrado.Count == 0)
+		{
+			throw new Exception("Ocurrio un error al tratar de generar el detalle de la trasnferencia.\nIntente nuevamente.");
+		}
+		GridViewRowInfo filaRGV = encontrado[0];
+		return new LineaGeneracion
+		{
+			CodDetalle = codDetalle,
+			CodProducto = Convert.ToInt32(filaRGV.Cells["colCodProducto"].Value),
+			CodUnidad = Convert.ToInt32(filaRGV.Cells["colCodUnidad"].Value),
+			Cantidad = cantidad,
+			Descripcion = Convert.ToString(filaRGV.Cells["colDescProducto"].Value),
+			Unidad = Convert.ToString(filaRGV.Cells["colDescUnidad"].Value)
+		};
 	}
 
 	private void apruebaTransferencia(clsTransferencia transfer)
