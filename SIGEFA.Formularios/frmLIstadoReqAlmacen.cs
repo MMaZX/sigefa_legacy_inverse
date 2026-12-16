@@ -185,7 +185,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		codReqAlmacen = CodigoSeleccionado();
 		if (codReqAlmacen != 0)
 		{
-			frmReqAlmacen form = mdi_Menu.buscarFrmReqAlmacen("frmReqAlmacen", codReqAlmacen, 2);
+			frmReqAlmacen form = mdi_Menu.buscarFrmReqAlmacen("frmReqAlmacen", codReqAlmacen, 1);
 			if (form != null)
 			{
 				form.Activate();
