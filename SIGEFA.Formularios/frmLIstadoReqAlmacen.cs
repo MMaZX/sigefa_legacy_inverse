@@ -46,6 +46,10 @@ public class frmLIstadoReqAlmacen : Office2007Form
 
 	private Button btnVer;
 
+	private Button btnLimpiarSeleccion;
+
+	private ToolTip ayuda = new ToolTip();
+
 	private Label txtNombreProducto;
 
 	private Label label3;
@@ -61,6 +65,9 @@ public class frmLIstadoReqAlmacen : Office2007Form
 	public frmLIstadoReqAlmacen()
 	{
 		InitializeComponent();
+		// Editar ya no se oculta: se ve bloqueado con el motivo en su ayuda. Nada queda activo sin una fila elegida.
+		btnEditar.Visible = true;
+		ActualizarBotones();
 	}
 
 	private void comboBox1_SelectedIndexChanged(object sender, EventArgs e)
@@ -69,34 +76,79 @@ public class frmLIstadoReqAlmacen : Office2007Form
 
 	private void rgvrequerimientos_CellClick(object sender, GridViewCellEventArgs e)
 	{
-		if (e.RowIndex <= -1)
+		ActualizarBotones();
+	}
+
+	private void rgvrequerimientos_SelectionChanged(object sender, EventArgs e)
+	{
+		ActualizarBotones();
+	}
+
+	// La fila elegida por el usuario, o null si no eligió ninguna (solo filas de datos, no encabezado ni filtro).
+	private GridViewRowInfo FilaSeleccionada()
+	{
+		if (rgvrequerimientos.SelectedRows.Count == 0)
 		{
-			return;
+			return null;
 		}
-		codReqAlmacen = Convert.ToInt32(e.Row.Cells["colCodReqAlmacen"].Value);
-		int estado = Convert.ToInt32(e.Row.Cells["colCodEstado"].Value);
-		if (estado != 12 && estado != 11)
+		GridViewRowInfo fila = rgvrequerimientos.SelectedRows[0];
+		return (fila is GridViewDataRowInfo) ? fila : null;
+	}
+
+	private int CodigoSeleccionado()
+	{
+		GridViewRowInfo fila = FilaSeleccionada();
+		return (fila == null) ? 0 : Convert.ToInt32(fila.Cells["colCodReqAlmacen"].Value);
+	}
+
+	// Por qué no se puede editar la fila elegida; null si se puede.
+	private string MotivoNoEditable(GridViewRowInfo fila)
+	{
+		int estado = Convert.ToInt32(fila.Cells["colCodEstado"].Value);
+		if (estado == 12 || estado == 11)
 		{
-			int codAlmacen = Convert.ToInt32(e.Row.Cells["colCodAlmacenDespachador"].Value);
-			DataTable almacenes = admalma.listaAlmacenxNombre(frmLogin.iCodAlmacen);
-			List<DataRow> encontrado = (from x in almacenes.AsEnumerable()
-				where Convert.ToInt32(x.Field<object>("cod")) == codAlmacen
-				select x).ToList();
-			btnEditar.Visible = encontrado.Count > 0;
+			return "Este requerimiento está en estado \"" + Convert.ToString(fila.Cells["colDescEstado"].Value) + "\" y ya no se puede editar.";
 		}
-		else
+		int codAlmacen = Convert.ToInt32(fila.Cells["colCodAlmacenDespachador"].Value);
+		DataTable almacenes = admalma.listaAlmacenxNombre(frmLogin.iCodAlmacen);
+		bool despachaEsteAlmacen = almacenes.AsEnumerable().Any(x => Convert.ToInt32(x.Field<object>("cod")) == codAlmacen);
+		if (!despachaEsteAlmacen)
 		{
-			btnEditar.Visible = false;
-			codReqAlmacen = 0;
+			return "Solo se edita desde el almacén que despacha este requerimiento.";
 		}
-		if (btnEditar.Visible)
-		{
-			clsAdmAcceso AdmAcce = new clsAdmAcceso();
-			int permiso = new clsAdmFormulario().getPermisoEditarReqReposStock();
-			List<int> accesos = AdmAcce.MuestraAccesos(frmLogin.iCodUser, frmLogin.iCodAlmacen);
-			bool band = accesos.Contains(permiso) || frmLogin.iNivelUser == 1;
-			btnEditar.Visible = band;
-		}
+		clsAdmAcceso AdmAcce = new clsAdmAcceso();
+		int permiso = new clsAdmFormulario().getPermisoEditarReqReposStock();
+		List<int> accesos = AdmAcce.MuestraAccesos(frmLogin.iCodUser, frmLogin.iCodAlmacen);
+		bool tienePermiso = accesos.Contains(permiso) || frmLogin.iNivelUser == 1;
+		return tienePermiso ? null : "No tiene permiso para editar requerimientos de reposición.";
+	}
+
+	// Ver, Editar y Limpiar dependen solo de que haya una fila elegida.
+	private void ActualizarBotones()
+	{
+		GridViewRowInfo fila = FilaSeleccionada();
+		bool haySeleccion = fila != null;
+		string sinSeleccion = "Elija un requerimiento de la lista.";
+		btnLimpiarSeleccion.Enabled = haySeleccion;
+		btnVer.Enabled = haySeleccion;
+		ayuda.SetToolTip(btnVer, haySeleccion ? "Ver el requerimiento elegido." : sinSeleccion);
+		string motivo = haySeleccion ? MotivoNoEditable(fila) : sinSeleccion;
+		btnEditar.Enabled = haySeleccion && motivo == null;
+		ayuda.SetToolTip(btnEditar, motivo ?? "Editar el requerimiento elegido.");
+	}
+
+	// Quita la fila elegida (y la que el grid marca solo al cargar) y bloquea los botones.
+	private void LimpiarSeleccion()
+	{
+		rgvrequerimientos.ClearSelection();
+		rgvrequerimientos.CurrentRow = null;
+		codReqAlmacen = 0;
+		ActualizarBotones();
+	}
+
+	private void btnLimpiarSeleccion_Click(object sender, EventArgs e)
+	{
+		LimpiarSeleccion();
 	}
 
 	private void btnBusqueda_Click(object sender, EventArgs e)
@@ -106,10 +158,12 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		int.TryParse(txtCodprod.Text, out codProducto);
 		int codAlmacen = Convert.ToInt32(cmbAlmacenes.SelectedValue);
 		rgvrequerimientos.DataSource = admreqalm.ListadoRequerimientos(codAlmacen, frmLogin.iCodSucursal, opcionFecha, dtpDesde.Value, dtpHasta.Value, codProducto, 1);
+		LimpiarSeleccion();
 	}
 
 	private void btnVer_Click(object sender, EventArgs e)
 	{
+		codReqAlmacen = CodigoSeleccionado();
 		if (codReqAlmacen != 0)
 		{
 			frmReqAlmacen form = mdi_Menu.buscarFrmReqAlmacen("frmReqAlmacen", codReqAlmacen, 2);
@@ -128,6 +182,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 
 	private void btnEditar_Click(object sender, EventArgs e)
 	{
+		codReqAlmacen = CodigoSeleccionado();
 		if (codReqAlmacen != 0)
 		{
 			frmReqAlmacen form = mdi_Menu.buscarFrmReqAlmacen("frmReqAlmacen", codReqAlmacen, 2);
@@ -170,6 +225,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		int opcionFecha = -1;
 		int codAlmacen = Convert.ToInt32(cmbAlmacenes.SelectedValue);
 		rgvrequerimientos.DataSource = admreqalm.ListadoRequerimientos(codAlmacen, frmLogin.iCodSucursal, opcionFecha, dtpDesde.Value, dtpHasta.Value, 0, 1);
+		LimpiarSeleccion();
 	}
 
 	public void cargaAlmacenes()
@@ -181,6 +237,8 @@ public class frmLIstadoReqAlmacen : Office2007Form
 
 	private void frmLIstadoReqAlmacen_Shown(object sender, EventArgs e)
 	{
+		// El grid marca solo la primera fila cuando se muestra por primera vez: se quita para que nada quede elegido.
+		LimpiarSeleccion();
 	}
 
 	protected override void Dispose(bool disposing)
@@ -210,6 +268,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		this.groupBox1 = new System.Windows.Forms.GroupBox();
 		this.btnEditar = new System.Windows.Forms.Button();
 		this.btnVer = new System.Windows.Forms.Button();
+		this.btnLimpiarSeleccion = new System.Windows.Forms.Button();
 		this.txtNombreProducto = new System.Windows.Forms.Label();
 		this.label3 = new System.Windows.Forms.Label();
 		this.label4 = new System.Windows.Forms.Label();
@@ -231,6 +290,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		((System.ComponentModel.ISupportInitialize)this.rgvrequerimientos.MasterTemplate).BeginInit();
 		base.SuspendLayout();
 		this.groupBox1.Controls.Add(this.label1);
+		this.groupBox1.Controls.Add(this.btnLimpiarSeleccion);
 		this.groupBox1.Controls.Add(this.btnEditar);
 		this.groupBox1.Controls.Add(this.cmbAlmacenes);
 		this.groupBox1.Controls.Add(this.btnVer);
@@ -262,6 +322,14 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		this.btnEditar.UseVisualStyleBackColor = true;
 		this.btnEditar.Visible = false;
 		this.btnEditar.Click += new System.EventHandler(btnEditar_Click);
+		this.btnLimpiarSeleccion.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right;
+		this.btnLimpiarSeleccion.Location = new System.Drawing.Point(903, 66);
+		this.btnLimpiarSeleccion.Name = "btnLimpiarSeleccion";
+		this.btnLimpiarSeleccion.Size = new System.Drawing.Size(164, 39);
+		this.btnLimpiarSeleccion.TabIndex = 49;
+		this.btnLimpiarSeleccion.Text = "Limpiar selección";
+		this.btnLimpiarSeleccion.UseVisualStyleBackColor = true;
+		this.btnLimpiarSeleccion.Click += new System.EventHandler(btnLimpiarSeleccion_Click);
 		this.btnVer.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right;
 		this.btnVer.Image = SIGEFA.Properties.Resources.buscar;
 		this.btnVer.Location = new System.Drawing.Point(1159, 66);
@@ -422,6 +490,7 @@ public class frmLIstadoReqAlmacen : Office2007Form
 		this.rgvrequerimientos.Size = new System.Drawing.Size(1245, 353);
 		this.rgvrequerimientos.TabIndex = 0;
 		this.rgvrequerimientos.CellClick += new Telerik.WinControls.UI.GridViewCellEventHandler(rgvrequerimientos_CellClick);
+		this.rgvrequerimientos.SelectionChanged += new System.EventHandler(rgvrequerimientos_SelectionChanged);
 		this.label1.AutoSize = true;
 		this.label1.Location = new System.Drawing.Point(400, 20);
 		this.label1.Name = "label1";
