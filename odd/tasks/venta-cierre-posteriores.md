@@ -29,7 +29,7 @@ Rama: `release` (commits directos). Continúa `odd/tasks/venta-cierre-bitacora.m
 1. `venta_cierre_log_evento`: agregar `detalle_completo MEDIUMTEXT NULL` (mensaje completo, sin recorte).
 2. `venta_cierre_log_evento.resultado`: ampliar el enum a `('OK','ERROR','INFO','ADVERTENCIA')`.
 3. `venta_cierre_log`: agregar `advertencias INT NULL` (cantidad de advertencias posteriores al guardado).
-4. Sin backfill, sin triggers, sin tocar índices. `down()`: pasar a `ERROR`… **ver nota**: antes de reducir el enum hay que convertir las filas `ADVERTENCIA` a `INFO`; luego quitar `advertencias` y `detalle_completo`.
+4. Sin backfill, sin triggers, sin tocar índices. `down()`: primero convertir las filas `ADVERTENCIA` a `INFO`, luego volver el enum a `('OK','ERROR','INFO')` y quitar `advertencias` y `detalle_completo`.
 5. Antes de producción: mostrar el SQL (`--pretend`) y correr solo con `--path`.
 
 ## Tasks
