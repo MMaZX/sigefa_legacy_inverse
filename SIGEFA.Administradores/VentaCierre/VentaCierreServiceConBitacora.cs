@@ -16,6 +16,7 @@ public sealed class VentaCierreServiceConBitacora : VentaCierreService
     private readonly string _usuario;
     private readonly string _equipo;
     private readonly string _versionApp;
+    private SesionBitacora _sesion;
 
     public VentaCierreServiceConBitacora(int? codUsuario, string usuario, string equipo, string versionApp)
     {
@@ -36,6 +37,8 @@ public sealed class VentaCierreServiceConBitacora : VentaCierreService
             return base.ejecutarOrdenAtomica(bloques, progreso);
         }
 
+        _sesion = sesion;
+
         IList<VentaCierreResultado> resultados;
         try
         {
@@ -49,6 +52,21 @@ public sealed class VentaCierreServiceConBitacora : VentaCierreService
 
         sesion.RegistrarExito(resultados);
         return resultados;
+    }
+
+    // Anota en la bitácora de cada pedido cómo terminaron los pasos posteriores al guardado (despacho, código
+    // de barras, comprobante, impresión), con el mensaje completo de cada advertencia. La venta ya está
+    // confirmada: nunca lanza ni cambia el resultado. Devuelve cuántas advertencias se guardaron (0 si no se
+    // pudo o no había bitácora).
+    public int RegistrarPosteriores(IReadOnlyList<PasoPosteriorBitacora> pasos)
+    {
+        SesionBitacora sesion = _sesion;
+        if (sesion == null)
+        {
+            return 0;
+        }
+
+        return sesion.RegistrarPosteriores(pasos);
     }
 
     // Las bitácoras abiertas de un cierre (una por pedido). Ningún método lanza.
@@ -102,6 +120,41 @@ public sealed class VentaCierreServiceConBitacora : VentaCierreService
             {
                 return null;
             }
+        }
+
+        public int RegistrarPosteriores(IReadOnlyList<PasoPosteriorBitacora> pasos)
+        {
+            int guardadas = 0;
+            try
+            {
+                var posteriores = new BitacoraPosteriores(new ConsultorMySql(clsConexionMysql.sConex));
+                foreach (KeyValuePair<int, BitacoraCierre> par in _bitacoraPorPedido)
+                {
+                    var delPedido = new List<PasoPosteriorBitacora>();
+                    foreach (PasoPosteriorBitacora paso in pasos)
+                    {
+                        if (!paso.CodPedido.HasValue || paso.CodPedido.Value == par.Key)
+                        {
+                            delPedido.Add(paso);
+                        }
+                    }
+
+                    try
+                    {
+                        guardadas += posteriores.Registrar(par.Value.LogId, delPedido);
+                    }
+                    catch (Exception)
+                    {
+                        // Un pedido que no se pudo anotar no impide anotar los demás.
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // La bitácora nunca interrumpe: el aviso ya está en el log local de errores.
+            }
+
+            return guardadas;
         }
 
         public IProgress<VentaCierreProgreso> CrearProgreso(IProgress<VentaCierreProgreso> interno)
