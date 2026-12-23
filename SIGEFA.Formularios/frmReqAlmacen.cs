@@ -1052,11 +1052,19 @@ public class frmReqAlmacen : Form
 			datos.CantidadesADespachar = cantidades;
 		}
 
+		IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAprobacion(
+			cmbAlmacenesDespacho.Text,
+			cmbAlmacenesSolicitantes.Text,
+			ProductosParaProgreso(cantidades));
+
 		using (frmProgresoOperacion dialogo = new frmProgresoOperacion(
 			"Aprobando el requerimiento",
 			"Aprobando el requerimiento...",
-			ReqVentaTextos.PasosAprobacion().ToList(),
-			progreso => ReqVentaAprobacion.Aprobar(datos, progreso)))
+			pasos.ToList(),
+			progreso => ReqVentaAprobacion.Aprobar(datos, progreso, pasos),
+			anchoExtra: 200,
+			altoExtra: 130,
+			mostrarTiempo: true))
 		{
 			dialogo.ShowDialog(this);
 			if (dialogo.Resultado == null || !dialogo.Resultado.Ok)
@@ -1096,6 +1104,31 @@ public class frmReqAlmacen : Form
 		}
 
 		return cantidades;
+	}
+
+	// Productos que viajan, tal como los muestra la grilla; solo sirven para las líneas del diálogo.
+	private List<KeyValuePair<int, LineaTransferencia>> ProductosParaProgreso(Dictionary<int, decimal> cantidades)
+	{
+		var productos = new List<KeyValuePair<int, LineaTransferencia>>();
+		foreach (GridViewRowInfo fila in rgvDetalleRequerimiento.Rows)
+		{
+			int codDetalle = Convert.ToInt32(fila.Cells["colCodDetalle"].Value ?? 0);
+			decimal cantidad;
+			if (!cantidades.TryGetValue(codDetalle, out cantidad) || cantidad <= 0m)
+			{
+				continue;
+			}
+
+			productos.Add(new KeyValuePair<int, LineaTransferencia>(codDetalle, new LineaTransferencia
+			{
+				CodProducto = Convert.ToInt32(fila.Cells["colCodProducto"].Value ?? 0),
+				Descripcion = Convert.ToString(fila.Cells["colDescProducto"].Value),
+				Unidad = Convert.ToString(fila.Cells["colDescUnidad"].Value),
+				Cantidad = (double)cantidad,
+			}));
+		}
+
+		return productos;
 	}
 
 	private void ActualizarUiPostAprobacion()

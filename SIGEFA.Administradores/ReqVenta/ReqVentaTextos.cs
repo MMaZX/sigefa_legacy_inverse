@@ -94,20 +94,43 @@ public static class ReqVentaTextos
     public const string AprobarTransferencia = "AprobarTransferencia";
     public const string ActualizarRequerimiento = "ActualizarRequerimiento";
 
-    // Pasos de la aprobación de un requerimiento de venta, en orden.
-    public static IReadOnlyList<PasoOperacion> PasosAprobacion()
+    // Pasos de la aprobación de un requerimiento de venta, en orden. Con productos (código de línea y línea de la
+    // grilla), una línea por producto en la salida y en el ingreso.
+    public static IReadOnlyList<PasoOperacion> PasosAprobacion(
+        string almacenDespacho = null,
+        string almacenSolicitante = null,
+        IList<KeyValuePair<int, LineaTransferencia>> productos = null)
     {
-        return new List<PasoOperacion>
+        var pasos = new List<PasoOperacion>
         {
-            new PasoOperacion(ComprobarDatosAprobacion, "Revisar los datos y la serie de la transferencia", EstadoPaso.Pendiente),
-            new PasoOperacion(AprobarRequerimiento, "Aprobar el requerimiento", EstadoPaso.Pendiente),
-            new PasoOperacion(SepararStock, "Reservar stock en el almacén de despacho", EstadoPaso.Pendiente),
-            new PasoOperacion(CrearTransferencia, "Crear la transferencia al almacén solicitante", EstadoPaso.Pendiente),
-            new PasoOperacion(RegistrarSalidaDespacho, "Registrar la nota de salida del almacén de despacho", EstadoPaso.Pendiente),
-            new PasoOperacion(RegistrarIngresoSolicitante, "Registrar la nota de ingreso en el almacén solicitante", EstadoPaso.Pendiente),
-            new PasoOperacion(AprobarTransferencia, "Aprobar la transferencia", EstadoPaso.Pendiente),
-            new PasoOperacion(ActualizarRequerimiento, "Actualizar las cantidades y el estado del requerimiento", EstadoPaso.Pendiente),
+            Nuevo(ComprobarDatosAprobacion, "¿Se puede aprobar el requerimiento?"),
+            Nuevo(AprobarRequerimiento, "Aprobar el requerimiento"),
+            Nuevo(SepararStock, "Reservar el stock"),
+            Nuevo(CrearTransferencia, "Crear la transferencia"),
+            Nuevo(RegistrarSalidaDespacho, "Salida " + Almacen("de ", almacenDespacho, "del almacén de despacho")),
         };
+        AgregarProductos(pasos, productos, TransferenciaAtencionTextos.FlechaSalida, TransferenciaAtencionTextos.ClaveSalidaProducto);
+        pasos.Add(Nuevo(RegistrarIngresoSolicitante, "Ingreso " + Almacen("a ", almacenSolicitante, "al almacén solicitante")));
+        AgregarProductos(pasos, productos, TransferenciaAtencionTextos.FlechaIngreso, TransferenciaAtencionTextos.ClaveIngresoProducto);
+        pasos.Add(Nuevo(AprobarTransferencia, "Aceptar la transferencia"));
+        pasos.Add(Nuevo(ActualizarRequerimiento, "Actualizar el requerimiento"));
+        pasos.Add(Nuevo(Verificar, "Revisar que todo quedó bien"));
+        pasos.Add(Nuevo(Confirmar, "Guardar todo"));
+        return pasos;
+    }
+
+    private static void AgregarProductos(
+        List<PasoOperacion> pasos, IList<KeyValuePair<int, LineaTransferencia>> productos, string flecha, System.Func<int, string> clave)
+    {
+        if (productos == null)
+        {
+            return;
+        }
+
+        foreach (KeyValuePair<int, LineaTransferencia> producto in productos)
+        {
+            pasos.Add(Nuevo(clave(producto.Key), TransferenciaAtencionTextos.TextoProducto(flecha, producto.Value)));
+        }
     }
 
     // Arma el paso para informar el progreso con el texto del catálogo por clave.

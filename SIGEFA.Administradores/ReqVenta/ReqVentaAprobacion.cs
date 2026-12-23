@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SIGEFA.Administradores.TransferenciaAtencion;
 using SIGEFA.Conexion;
 
 namespace SIGEFA.Administradores.ReqVenta;
@@ -49,13 +50,11 @@ public sealed class DatosAprobacionRequerimiento
 }
 
 // Aprobación de un requerimiento de venta (TipoReq == 2) en segundo plano (T5b-2).
-// Replica btnAprobar_Click rama TipoReq==2 de frmReqAlmacen con los mismos procedimientos y el mismo orden,
+// Replica btnAprobar_Click rama TipoReq==2 de frmReqAlmacen con los mismos procedimientos, cálculos y orden,
 // pero sin controles, sin MessageBox y sin campos de instancia compartidos. Nunca lanza por errores de
 // negocio: devuelve un ResultadoOperacion y deja el paso fallido en Error.
-// Sin transacción global (R3): los mismos tramos que el legacy (actualizar el requerimiento, nota de salida
-// y nota de ingreso, cada uno en su transacción) y el resto en autocommit.
-// Decisión del usuario (2026-10-10): si la nota de salida falla, se corta y se informa; no se registra el
-// ingreso ni se aprueba la transferencia.
+// Todo o nada: la aprobación completa corre en UNA transacción (decisión del usuario, 2026-12-22: aprobar por
+// etapas dejaba requerimientos a medias). Si algo falla no queda nada grabado.
 public static class ReqVentaAprobacion
 {
     private const int TipoDocumentoTransferencia = 14;
@@ -64,11 +63,10 @@ public static class ReqVentaAprobacion
     private const double IgvFijoDelIngreso = 0.18;
     private const double FactorFijoDelIngreso = 1.18;
 
-    // Señal interna para forzar el rollback de un tramo: Db.Transaccion confirma cualquier acción que
-    // termine sin lanzar, y el tramo devuelve el fallo como texto.
-    private sealed class TramoRevertidoException : Exception
+    // Señal interna para forzar el rollback: Db.Transaccion confirma cualquier acción que termine sin lanzar.
+    private sealed class AprobacionRevertidaException : Exception
     {
-        public TramoRevertidoException(string mensaje)
+        public AprobacionRevertidaException(string mensaje)
             : base(mensaje)
         {
         }
@@ -128,146 +126,150 @@ public static class ReqVentaAprobacion
         public int CodTransferencia;
     }
 
-    // Corre cada paso informando el progreso; el primer fallo corta la cadena y deja los demás pasos
-    // sin informar (el diálogo los muestra en Pendiente).
+    // Corre cada paso con el medidor de transferencias (Avance): segundos por paso y, si algo falla, un solo paso
+    // en Error y el resto en Pendiente. Las claves que el diálogo no tiene (productos sin línea) no se informan.
     private sealed class Corredor
     {
-        private readonly IProgress<PasoOperacion> _progreso;
-        private string _ultimoPasoConfirmadoClave;
-        private string _ultimoPasoConfirmadoTexto;
+        private readonly HashSet<string> _claves = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Avance _avance;
 
-        public Corredor(IProgress<PasoOperacion> progreso)
+        public Corredor(IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> pasos)
         {
-            _progreso = progreso;
+            foreach (PasoOperacion paso in pasos)
+            {
+                _claves.Add(paso.Clave);
+            }
+
+            _avance = new Avance(progreso, pasos, unSoloError: true);
         }
 
-        public string Mensaje { get; private set; }
-
-        public bool Ejecutar(string clave, Func<string> accion)
+        public void Iniciar(string clave)
         {
-            Informar(clave, EstadoPaso.EnCurso, null);
-            string error;
-            try
+            if (_claves.Contains(clave))
             {
-                error = accion();
+                _avance.Iniciar(clave);
             }
-            catch (Exception ex)
-            {
-                error = MensajeError(ex);
-            }
+        }
 
+        public void Terminar(string clave)
+        {
+            if (_claves.Contains(clave))
+            {
+                _avance.Terminar(clave);
+            }
+        }
+
+        public void Fallar(string motivo)
+        {
+            _avance.Fallar(motivo);
+        }
+
+        // Un error de negocio corta la aprobación y fuerza el rollback.
+        public void Ejecutar(string clave, Func<string> accion)
+        {
+            Iniciar(clave);
+            string error = accion();
             if (error != null)
             {
-                if (_ultimoPasoConfirmadoClave != null &&
-                    _ultimoPasoConfirmadoClave != ReqVentaTextos.ComprobarDatosAprobacion)
-                {
-                    error = error + " (Quedó confirmado hasta el paso: " + _ultimoPasoConfirmadoTexto + ").";
-                }
-
-                Mensaje = error;
-                Informar(clave, EstadoPaso.Error, error);
-                return false;
+                throw new AprobacionRevertidaException(error);
             }
 
-            _ultimoPasoConfirmadoClave = clave;
-            _ultimoPasoConfirmadoTexto = ObtenerTexto(clave);
-            Informar(clave, EstadoPaso.Listo, null);
-            return true;
-        }
-
-        private static string ObtenerTexto(string clave)
-        {
-            foreach (PasoOperacion paso in ReqVentaTextos.PasosAprobacion())
-            {
-                if (paso.Clave == clave)
-                {
-                    return paso.Texto;
-                }
-            }
-
-            return clave;
-        }
-
-        private void Informar(string clave, EstadoPaso estado, string detalle)
-        {
-            if (_progreso == null)
-            {
-                return;
-            }
-
-            _progreso.Report(new PasoOperacion(clave, ObtenerTexto(clave), estado, detalle));
-        }
-    }
-
-    // Consultor sobre la base configurada, en autocommit: una conexión por llamada.
-    private sealed class ConsultorDb : IConsultor
-    {
-        public Consulta Consultar(string sql, object parametros = null)
-        {
-            return Db.Consultar(sql, parametros);
-        }
-
-        public ResultadoEjecucion Ejecutar(string sql, object parametros = null)
-        {
-            return Db.Ejecutar(sql, parametros);
+            Terminar(clave);
         }
     }
 
     // Aprueba contra la base configurada. Corre dentro del Task.Run del diálogo.
-    public static ResultadoOperacion Aprobar(DatosAprobacionRequerimiento datos, IProgress<PasoOperacion> progreso)
+    public static ResultadoOperacion Aprobar(
+        DatosAprobacionRequerimiento datos, IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> pasos = null)
     {
-        return AprobarEn(new ConsultorDb(), Db.Transaccion<ResultadoOperacion>, datos, progreso, ReqVentaRegistroErrores.Registrar);
+        return AprobarEn(Db.Transaccion<ResultadoOperacion>, datos, progreso, ReqVentaRegistroErrores.Registrar, pasos);
     }
 
-    // Núcleo con el consultor de autocommit y el ejecutor de transacción de los tramos inyectados (pruebas).
-    // El ejecutor debe confirmar si la acción termina y revertir si lanza, igual que Db.Transaccion.
+    // Núcleo con el ejecutor de transacción inyectado (pruebas). El ejecutor debe confirmar si la acción termina
+    // y revertir si lanza, igual que Db.Transaccion. pasos es la lista que muestra el diálogo.
     public static ResultadoOperacion AprobarEn(
-        IConsultor consultor,
         Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
         DatosAprobacionRequerimiento datos,
         IProgress<PasoOperacion> progreso,
-        Action<string> registrar = null)
+        Action<string> registrar = null,
+        IReadOnlyList<PasoOperacion> pasos = null)
     {
-        var corredor = new Corredor(progreso);
-        var contexto = new Contexto { Datos = datos };
-
-        bool ok =
-            corredor.Ejecutar(ReqVentaTextos.ComprobarDatosAprobacion, () => PasoComprobarDatos(consultor, transaccion, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.AprobarRequerimiento, () => PasoAprobarRequerimiento(consultor, transaccion, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.SepararStock, () => PasoSepararStock(consultor, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.CrearTransferencia, () => PasoCrearTransferencia(consultor, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.RegistrarSalidaDespacho, () => PasoRegistrarSalida(consultor, transaccion, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.RegistrarIngresoSolicitante, () => PasoRegistrarIngreso(consultor, transaccion, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.AprobarTransferencia, () => PasoAprobarTransferencia(consultor, contexto))
-            && corredor.Ejecutar(ReqVentaTextos.ActualizarRequerimiento, () => PasoActualizarRequerimiento(consultor, contexto));
-
-        if (ok)
+        var corredor = new Corredor(progreso, pasos ?? ReqVentaTextos.PasosAprobacion());
+        string mensaje;
+        try
         {
-            return new ResultadoOperacion(
-                true,
-                "Requerimiento aprobado. Se generó la transferencia " + contexto.Serie + "-" + contexto.NumeroDocumento + ".");
+            string invalido = ValidarEntradas(transaccion, datos);
+            if (invalido != null)
+            {
+                corredor.Iniciar(ReqVentaTextos.ComprobarDatosAprobacion);
+                throw new AprobacionRevertidaException(invalido);
+            }
+
+            var contexto = new Contexto { Datos = datos };
+            ResultadoOperacion hecho = transaccion(tx => AprobarDentro(tx, contexto, corredor));
+            corredor.Terminar(ReqVentaTextos.Confirmar);
+            return hecho;
+        }
+        catch (AprobacionRevertidaException revertida)
+        {
+            mensaje = revertida.Message;
+        }
+        catch (Exception ex)
+        {
+            mensaje = MensajeError(ex);
         }
 
-        Registrar(registrar, datos, corredor.Mensaje);
-        return new ResultadoOperacion(false, corredor.Mensaje);
+        mensaje = mensaje + " (No se guardó nada).";
+        corredor.Fallar(mensaje);
+        Registrar(registrar, datos, mensaje);
+        return new ResultadoOperacion(false, mensaje);
+    }
+
+    private static ResultadoOperacion AprobarDentro(IConsultor tx, Contexto contexto, Corredor corredor)
+    {
+        corredor.Ejecutar(ReqVentaTextos.ComprobarDatosAprobacion, () => PasoComprobarDatos(tx, contexto));
+        corredor.Ejecutar(ReqVentaTextos.AprobarRequerimiento, () => PasoAprobarRequerimiento(tx, contexto));
+        corredor.Ejecutar(ReqVentaTextos.SepararStock, () => PasoSepararStock(tx, contexto));
+        corredor.Ejecutar(ReqVentaTextos.CrearTransferencia, () => PasoCrearTransferencia(tx, contexto));
+        corredor.Ejecutar(ReqVentaTextos.RegistrarSalidaDespacho, () => RegistrarSalida(tx, contexto, corredor));
+        corredor.Ejecutar(ReqVentaTextos.RegistrarIngresoSolicitante, () => RegistrarIngreso(tx, contexto, corredor));
+        corredor.Ejecutar(ReqVentaTextos.AprobarTransferencia, () => PasoAprobarTransferencia(tx, contexto));
+        corredor.Ejecutar(ReqVentaTextos.ActualizarRequerimiento, () => PasoActualizarRequerimiento(tx, contexto));
+        corredor.Ejecutar(ReqVentaTextos.Verificar, () => Revisar(tx, contexto));
+
+        // Al salir de aquí el ejecutor confirma la transacción.
+        corredor.Iniciar(ReqVentaTextos.Confirmar);
+        return new ResultadoOperacion(
+            true,
+            "Requerimiento aprobado. Se generó la transferencia " + contexto.Serie + "-" + contexto.NumeroDocumento + ".");
+    }
+
+    // Candados antes de cualquier lectura normal: así nadie más aprueba el mismo requerimiento ni toma el mismo
+    // número de transferencia, y las lecturas siguientes ven lo último confirmado.
+    private static void Bloquear(IConsultor tx, int codReq)
+    {
+        Dictionary<string, object> fila = tx.Consultar(
+            "SELECT cod_almacen_despacho FROM req_almacen WHERE id_req_almacen = @codReq FOR UPDATE",
+            Parametros("codReq", codReq)).First();
+        if (fila == null)
+        {
+            return;
+        }
+
+        tx.Consultar(
+            "SELECT codSerie FROM serie WHERE codAlmacen = @alm AND codDocumento = @doc AND estado = 1 FOR UPDATE",
+            Parametros("alm", fila.Valor<int>("cod_almacen_despacho"), "doc", TipoDocumentoTransferencia)).Get();
     }
 
     // Paso 1. Todo lo que se lee antes de escribir: requerimiento, líneas, serie 14 del almacén de despacho,
     // último precio de compra, transacción 15 y tipo de documento "TD". Si algo falta no se escribe nada.
-    private static string PasoComprobarDatos(
-        IConsultor consultor,
-        Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
-        Contexto contexto)
+    private static string PasoComprobarDatos(IConsultor consultor, Contexto contexto)
     {
-        string error = ValidarEntradas(consultor, transaccion, contexto.Datos);
-        if (error != null)
-        {
-            return error;
-        }
+        Bloquear(consultor, contexto.Datos.CodRequerimiento);
 
         int codReq = contexto.Datos.CodRequerimiento;
         Dictionary<string, object> requerimiento = CargarRequerimiento(consultor, codReq);
-        error = ValidarRequerimiento(requerimiento, codReq);
+        string error = ValidarRequerimiento(requerimiento, codReq);
         if (error != null)
         {
             return error;
@@ -293,15 +295,9 @@ public static class ReqVentaAprobacion
     }
 
     private static string ValidarEntradas(
-        IConsultor consultor,
         Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
         DatosAprobacionRequerimiento datos)
     {
-        if (consultor == null)
-        {
-            return "El consultor es obligatorio.";
-        }
-
         if (transaccion == null)
         {
             return "El ejecutor de la transacción es obligatorio.";
@@ -382,7 +378,7 @@ public static class ReqVentaAprobacion
 
             if (linea.CantidadADespachar < 0m)
             {
-                return "La cantidad a despachar del producto " + linea.CodProducto + " no puede ser negativa.";
+                return "La cantidad a despachar de " + ReqVentaNombres.Producto(consultor, linea.CodProducto) + " no puede ser negativa.";
             }
 
             contexto.Lineas.Add(linea);
@@ -462,12 +458,9 @@ public static class ReqVentaAprobacion
         return null;
     }
 
-    // Paso 2. aprobar + asignar autorizador + recargar + el tramo transaccional del update legacy
+    // Paso 2. aprobar + asignar autorizador + recargar + el update legacy
     // (cabecera, borrar detalle y volver a guardar todas las líneas).
-    private static string PasoAprobarRequerimiento(
-        IConsultor consultor,
-        Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
-        Contexto contexto)
+    private static string PasoAprobarRequerimiento(IConsultor consultor, Contexto contexto)
     {
         DatosAprobacionRequerimiento datos = contexto.Datos;
         consultor.Ejecutar(
@@ -484,7 +477,7 @@ public static class ReqVentaAprobacion
         }
 
         string comentario = ComentarioDespacho(requerimiento.Valor<string>("comentario_despacho"), datos.ComentarioDespacho);
-        return EnTramo(transaccion, tx => ActualizarRequerimiento(tx, contexto, requerimiento, comentario));
+        return ActualizarRequerimiento(consultor, contexto, requerimiento, comentario);
     }
 
     private static string ActualizarRequerimiento(
@@ -665,23 +658,15 @@ public static class ReqVentaAprobacion
                 "codDet", linea.CodDetalle)).First();
         if (LeerNewId(fila) <= 0)
         {
-            return "No se pudo guardar el producto " + linea.CodProducto + " en la transferencia.";
+            return "No se pudo agregar " + ReqVentaNombres.Producto(consultor, linea.CodProducto) + " a la transferencia.";
         }
 
         return null;
     }
 
-    // Paso 5. Nota de salida del almacén de despacho con su detalle, en su propia transacción como el
-    // Scope legacy. Un newid en cero en un detalle es "No hay stock suficiente": se revierte y se corta.
-    private static string PasoRegistrarSalida(
-        IConsultor consultor,
-        Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
-        Contexto contexto)
-    {
-        return EnTramo(transaccion, tx => RegistrarSalida(tx, contexto));
-    }
-
-    private static string RegistrarSalida(IConsultor tx, Contexto contexto)
+    // Paso 5. Nota de salida del almacén de despacho con su detalle.
+    // Un newid en cero en un detalle es "No hay stock suficiente": se revierte todo.
+    private static string RegistrarSalida(IConsultor tx, Contexto contexto, Corredor corredor)
     {
         DateTime hoy = DateTime.Now.Date;
 
@@ -708,14 +693,17 @@ public static class ReqVentaAprobacion
         int codNota = LeerNewId(fila);
         if (codNota <= 0)
         {
-            throw new TramoRevertidoException("No se pudo registrar la nota de salida de la transferencia.");
+            return "No se pudo registrar la nota de salida de la transferencia.";
         }
 
         foreach (LineaRequerimiento linea in contexto.Lineas)
         {
             if (linea.Viaja)
             {
+                string clave = TransferenciaAtencionTextos.ClaveSalidaProducto(linea.CodDetalle);
+                corredor.Iniciar(clave);
                 GuardarDetalleSalida(tx, contexto, codNota, linea);
+                corredor.Terminar(clave);
             }
         }
 
@@ -744,20 +732,24 @@ public static class ReqVentaAprobacion
                 "codUser", contexto.Datos.CodUser)).First();
         if (LeerNewId(fila) == 0)
         {
-            throw new TramoRevertidoException("No hay stock suficiente del producto código: " + linea.CodProducto);
+            throw new AprobacionRevertidaException(SinStock(tx, contexto.AlmacenDespacho, linea));
         }
     }
 
-    // Paso 6. Nota de ingreso del almacén solicitante con su detalle, en su propia transacción.
-    private static string PasoRegistrarIngreso(
-        IConsultor consultor,
-        Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
-        Contexto contexto)
+    // "No hay stock suficiente" con nombres y las dos cantidades: lo que hay y lo que se pide.
+    private static string SinStock(IConsultor tx, int codAlmacen, LineaRequerimiento linea)
     {
-        return EnTramo(transaccion, tx => RegistrarIngreso(tx, contexto));
+        Dictionary<string, object> stock = tx.Consultar(
+            "SELECT stockactual FROM productoalmacen WHERE codProducto = @prod AND codAlmacen = @alm /* verifStockActual */",
+            Parametros("prod", linea.CodProducto, "alm", codAlmacen)).First();
+        decimal hay = stock == null ? 0m : stock.Valor<decimal>("stockactual");
+        return "No hay stock suficiente del producto " + ReqVentaNombres.Producto(tx, linea.CodProducto) +
+            " en " + ReqVentaNombres.Almacen(tx, codAlmacen) + ": hay " + ReqVentaNombres.Cantidad(hay) +
+            " y se piden " + ReqVentaNombres.Cantidad(linea.CantidadADespachar) + ".";
     }
 
-    private static string RegistrarIngreso(IConsultor tx, Contexto contexto)
+    // Paso 6. Nota de ingreso del almacén solicitante con su detalle.
+    private static string RegistrarIngreso(IConsultor tx, Contexto contexto, Corredor corredor)
     {
         DateTime hoy = DateTime.Now.Date;
 
@@ -786,14 +778,17 @@ public static class ReqVentaAprobacion
         int codNota = LeerNewId(fila);
         if (codNota <= 0)
         {
-            throw new TramoRevertidoException("No se pudo registrar la nota de ingreso de la transferencia.");
+            return "No se pudo registrar la nota de ingreso de la transferencia.";
         }
 
         foreach (LineaRequerimiento linea in contexto.Lineas)
         {
             if (linea.Viaja)
             {
+                string clave = TransferenciaAtencionTextos.ClaveIngresoProducto(linea.CodDetalle);
+                corredor.Iniciar(clave);
                 GuardarDetalleIngreso(tx, contexto, codNota, linea);
+                corredor.Terminar(clave);
             }
         }
 
@@ -828,7 +823,7 @@ public static class ReqVentaAprobacion
                 "codUser", contexto.Datos.CodUser)).First();
         if (LeerNewId(fila) == 0)
         {
-            throw new TramoRevertidoException("No se pudo guardar el producto " + linea.CodProducto + " en la nota de ingreso.");
+            throw new AprobacionRevertidaException("No se pudo ingresar " + ReqVentaNombres.Producto(tx, linea.CodProducto) + " a " + ReqVentaNombres.Almacen(tx, contexto.AlmacenSolicitante) + ".");
         }
     }
 
@@ -854,6 +849,48 @@ public static class ReqVentaAprobacion
         return null;
     }
 
+    // Paso 9. Revisión dentro de la transacción: una salida y un ingreso con todas las líneas y cantidades,
+    // la transferencia aceptada y el requerimiento aprobado transferido.
+    private static string Revisar(IConsultor consultor, Contexto contexto)
+    {
+        Dictionary<string, object> fila = consultor.Consultar(
+            "SELECT 1 AS verifAprobacion, " +
+            "(SELECT COUNT(*) FROM notasalida WHERE codTransferecia = @codTrans) AS salidas, " +
+            "(SELECT COUNT(*) FROM notaingreso WHERE codTransferencia = @codTrans) AS ingresos, " +
+            "(SELECT COUNT(*) FROM detallenotasalida d JOIN notasalida n ON n.codNotaSalida = d.codNotaSalida WHERE n.codTransferecia = @codTrans) AS lineasSalida, " +
+            "(SELECT COUNT(*) FROM detallenotaingreso d JOIN notaingreso n ON n.codNotaIngreso = d.codNotaIngreso WHERE n.codTransferencia = @codTrans) AS lineasIngreso, " +
+            "(SELECT IFNULL(SUM(d.cantidad), 0) FROM detallenotasalida d JOIN notasalida n ON n.codNotaSalida = d.codNotaSalida WHERE n.codTransferecia = @codTrans) AS cantidadSalida, " +
+            "(SELECT IFNULL(SUM(d.cantidad), 0) FROM detallenotaingreso d JOIN notaingreso n ON n.codNotaIngreso = d.codNotaIngreso WHERE n.codTransferencia = @codTrans) AS cantidadIngreso, " +
+            "(SELECT pendiente + 0 FROM transferencia WHERE codTransDir = @codTrans) AS pendiente, " +
+            "(SELECT estado FROM req_almacen WHERE id_req_almacen = @codReq) AS estadoReq",
+            Parametros("codTrans", contexto.CodTransferencia, "codReq", contexto.Datos.CodRequerimiento)).First();
+        if (fila == null)
+        {
+            return "Al revisar la aprobación no se obtuvo respuesta.";
+        }
+
+        int lineas = 0;
+        decimal cantidad = 0m;
+        foreach (LineaRequerimiento linea in contexto.Lineas)
+        {
+            if (linea.Viaja)
+            {
+                lineas++;
+                cantidad += linea.CantidadADespachar;
+            }
+        }
+
+        bool cuadra = fila.Valor<int>("salidas") == 1
+            && fila.Valor<int>("ingresos") == 1
+            && fila.Valor<int>("lineasSalida") == lineas
+            && fila.Valor<int>("lineasIngreso") == lineas
+            && fila.Valor<decimal>("cantidadSalida") == cantidad
+            && fila.Valor<decimal>("cantidadIngreso") == cantidad
+            && fila.Valor<int>("pendiente") == 0
+            && fila.Valor<int>("estadoReq") == ReqVentaReglas.AprobadoTransferido;
+        return cuadra ? null : "Al revisar, las notas, la transferencia o el estado del requerimiento no cuadran.";
+    }
+
     private static Dictionary<string, object> CargarRequerimiento(IConsultor consultor, int codReq)
     {
         return consultor.Consultar(
@@ -872,33 +909,6 @@ public static class ReqVentaAprobacion
         }
 
         return (anterior != string.Empty ? anterior + "\n" : string.Empty) + nuevo;
-    }
-
-    // Corre un tramo en su propia transacción. Si la acción devuelve un error, lanza para que el ejecutor
-    // revierta, y lo devuelve como texto. Las excepciones de la base también revierten y salen al llamador.
-    private static string EnTramo(
-        Func<Func<IConsultor, ResultadoOperacion>, ResultadoOperacion> transaccion,
-        Func<IConsultor, string> accion)
-    {
-        try
-        {
-            transaccion(tx => ConfirmarSiNoHayError(accion(tx)));
-            return null;
-        }
-        catch (TramoRevertidoException revertido)
-        {
-            return revertido.Message;
-        }
-    }
-
-    private static ResultadoOperacion ConfirmarSiNoHayError(string error)
-    {
-        if (error != null)
-        {
-            throw new TramoRevertidoException(error);
-        }
-
-        return new ResultadoOperacion(true, string.Empty);
     }
 
     // Los CALL con salida usan SET @newid con variable de sesión; requieren Allow User Variables
@@ -941,7 +951,7 @@ public static class ReqVentaAprobacion
     private static string MensajeError(Exception ex)
     {
         string causa = ex == null ? string.Empty : ex.Message;
-        return "Se encontró el siguiente problema: " + causa;
+        return "Ocurrió un error inesperado; avise a sistemas. Detalle técnico: " + causa;
     }
 
     private static void Registrar(Action<string> registrar, DatosAprobacionRequerimiento datos, string mensaje)

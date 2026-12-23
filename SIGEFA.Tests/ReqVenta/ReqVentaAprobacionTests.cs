@@ -10,8 +10,7 @@ namespace SIGEFA.Tests.ReqVenta;
 
 // Pruebas del servicio de aprobación de un requerimiento de venta (T5b-2).
 // ReqVentaAprobacion replica btnAprobar_Click rama TipoReq==2 sin controles ni cuadros de mensaje:
-// mismos procedimientos y mismo orden que el legacy, tramos transaccionales como el legacy
-// (actualizar el requerimiento, nota de salida y nota de ingreso) y el resto en autocommit.
+// mismos procedimientos y mismo orden que el legacy, todo dentro de UNA sola transacción.
 // Las unitarias usan consultor falso y no tocan BD; la integración con rollback está en
 // ReqVentaAprobacionIntegracionTests.
 public class ReqVentaAprobacionTests
@@ -116,6 +115,31 @@ public class ReqVentaAprobacionTests
         public Consulta Consultar(string sql, object parametros = null)
         {
             string procedimiento = Registrar(sql, parametros);
+            if (sql.Contains("verifNombreProducto"))
+            {
+                return Unica(Fila("nombre", "CURVA SAP 2 1/2 PAVCO"));
+            }
+
+            if (sql.Contains("verifNombreAlmacen"))
+            {
+                return Unica(Fila("nombre", "ALMACEN G17-LM"));
+            }
+
+            if (sql.Contains("verifStockActual"))
+            {
+                return Unica(Fila("stockactual", 0m));
+            }
+
+            if (sql.Contains("verifAprobacion"))
+            {
+                return Unica(Revision());
+            }
+
+            if (sql.Contains("FOR UPDATE"))
+            {
+                return Unica(Fila("cod_almacen_despacho", 3, "codSerie", 24));
+            }
+
             return Unica(Responder(procedimiento));
         }
 
@@ -125,9 +149,13 @@ public class ReqVentaAprobacionTests
             return new ResultadoEjecucion(0, 1);
         }
 
+        public bool SinRevision;
+        public decimal? TotalGrabado;
+
+        // Solo los procedimientos; los SELECT directos (candados y revisión) no cuentan.
         public List<string> Nombres()
         {
-            return Llamadas.Select(llamada => llamada.Procedimiento).ToList();
+            return Llamadas.Where(llamada => llamada.Sql.Contains("CALL ")).Select(llamada => llamada.Procedimiento).ToList();
         }
 
         public List<Llamada> De(string procedimiento)
@@ -186,6 +214,15 @@ public class ReqVentaAprobacionTests
                 default:
                     return null;
             }
+        }
+
+        private Dictionary<string, object> Revision()
+        {
+            int lineas = Cantidades.Count(cantidad => cantidad > 0m);
+            decimal total = TotalGrabado ?? Cantidades.Sum();
+            return Fila(
+                "salidas", SinRevision ? 0 : 1, "ingresos", 1, "lineasSalida", lineas, "lineasIngreso", lineas,
+                "cantidadSalida", total, "cantidadIngreso", total, "pendiente", 0, "estadoReq", 13);
         }
 
         // El listado de líneas devuelve varias filas: lo atiende Consultar con Get().
@@ -335,7 +372,7 @@ public class ReqVentaAprobacionTests
     {
         transaccion = new TransaccionFalsa(consultor);
         Action<string> registrar = registrados == null ? (Action<string>)null : registrados.Add;
-        return ReqVentaAprobacion.AprobarEn(consultor, transaccion.Ejecutar, datos, progreso, registrar);
+        return ReqVentaAprobacion.AprobarEn(transaccion.Ejecutar, datos, progreso, registrar);
     }
 
     private static string[] ClavesDelCatalogo()
@@ -356,41 +393,31 @@ public class ReqVentaAprobacionTests
     // Catálogo de pasos
 
     [Fact]
-    public void PasosAprobacion_TieneOchoPasosEnOrdenYTodosPendientes()
+    public void PasosAprobacion_TerminaRevisandoYGuardandoTodoEnPendiente()
     {
         IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAprobacion();
 
-        Assert.Equal(8, pasos.Count);
-        Assert.Equal(8, pasos.Select(paso => paso.Clave).Distinct().Count());
+        Assert.Equal(10, pasos.Select(paso => paso.Clave).Distinct().Count());
         Assert.All(pasos, paso => Assert.Equal(EstadoPaso.Pendiente, paso.Estado));
-        Assert.All(pasos, paso => Assert.False(string.IsNullOrWhiteSpace(paso.Texto)));
+        Assert.Equal("Revisar que todo quedó bien", pasos[8].Texto);
+        Assert.Equal("Guardar todo", pasos[9].Texto);
     }
 
     [Fact]
-    public void PasosAprobacion_TextosSinJergaYConVocabularioDeLasPantallas()
+    public void PasosAprobacion_ConProductos_UnaLineaEnSalidaYOtraEnIngreso()
     {
-        string[] prohibidos = { "CALL", "Guarda", "req_almacen", "productoalmacen", "detallenota", "newid" };
-        IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAprobacion();
-
-        foreach (PasoOperacion paso in pasos)
+        var productos = new List<KeyValuePair<int, SIGEFA.Administradores.TransferenciaAtencion.LineaTransferencia>>
         {
-            foreach (string termino in prohibidos)
-            {
-                Assert.False(
-                    paso.Texto.IndexOf(termino, StringComparison.OrdinalIgnoreCase) >= 0,
-                    "El texto '" + paso.Texto + "' contiene jerga técnica: " + termino + ".");
-            }
-        }
+            new KeyValuePair<int, SIGEFA.Administradores.TransferenciaAtencion.LineaTransferencia>(
+                13907, new SIGEFA.Administradores.TransferenciaAtencion.LineaTransferencia { Cantidad = 2, Unidad = "UND", Descripcion = "Cemento" }),
+        };
 
-        string[] textos = pasos.Select(paso => paso.Texto).ToArray();
-        Assert.Contains("transferencia", textos[0], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("requerimiento", textos[1], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("stock", textos[2], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("transferencia", textos[3], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("nota de salida", textos[4], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("nota de ingreso", textos[5], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("transferencia", textos[6], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("requerimiento", textos[7], StringComparison.OrdinalIgnoreCase);
+        IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAprobacion("Almacén Norte", "Tienda Centro", productos);
+
+        Assert.Equal("Salida de Almacén Norte", pasos[4].Texto);
+        Assert.Equal("↓  2 UND  Cemento", pasos[5].Texto.Trim());
+        Assert.Equal("Ingreso a Tienda Centro", pasos[6].Texto);
+        Assert.Equal("↑  2 UND  Cemento", pasos[7].Texto.Trim());
     }
 
     [Fact]
@@ -443,31 +470,10 @@ public class ReqVentaAprobacionTests
         ResultadoOperacion resultado = Aprobar(consultor, Datos(), null, out transaccion);
 
         Assert.True(resultado.Ok, resultado.Mensaje);
-        Assert.Equal(OrdenEsperado.Length, consultor.Llamadas.Count);
+        Assert.Equal(OrdenEsperado.Length, consultor.Nombres().Count);
     }
 
-    [Fact]
-    public void AprobarEn_Exito_SoloLosTresTramosCorrenEnTransaccionYTodosConfirman()
-    {
-        var consultor = new ConsultorFalso();
-        TransaccionFalsa transaccion;
-
-        Aprobar(consultor, Datos(), new ProgresoFalso(), out transaccion);
-
-        Assert.Equal(3, transaccion.Confirmadas);
-        Assert.Equal(0, transaccion.Revertidas);
-        string[] enTramo =
-        {
-            "ActualizaRequerimientoAlmacen", "EliminaDetalleRequerimientoAlmacen", "GuardaDetalleRequerimientoAlmacen",
-            "GuardaNotaSalida", "GuardaDetalleSalida", "GuardaNotaIngreso", "GuardaDetalleIngreso",
-        };
-        foreach (Llamada llamada in consultor.Llamadas)
-        {
-            Assert.Equal(enTramo.Contains(llamada.Procedimiento), llamada.EnTramo);
-        }
-    }
-
-    // Fallos: la nota de salida corta el proceso (decisión del usuario 2026-10-10)
+    // Fallos: cualquiera corta el proceso y revierte todo
 
     [Fact]
     public void AprobarEn_DetalleDeSalidaSinNewId_CortaYNoRegistraIngresoNiApruebaTransferencia()
@@ -487,7 +493,7 @@ public class ReqVentaAprobacionTests
         Assert.Empty(consultor.De("AprobarTransferencia"));
         Assert.Empty(consultor.De("ActualizaCantidadPendienteReqAlmacen"));
         Assert.Empty(consultor.De("ActualizaEstadoReqAlmacen"));
-        Assert.Equal(1, transaccion.Confirmadas);
+        Assert.Equal(0, transaccion.Confirmadas);
         Assert.Equal(1, transaccion.Revertidas);
 
         string[] claves = ClavesDelCatalogo();
@@ -501,8 +507,22 @@ public class ReqVentaAprobacionTests
 
         for (int i = 0; i < 4; i++)
         {
-            Assert.Equal(EstadoPaso.Listo, progreso.Ultimo(claves[i]).Estado);
+            Assert.Equal(EstadoPaso.Pendiente, progreso.Ultimo(claves[i]).Estado);
         }
+    }
+
+    [Fact]
+    public void AprobarEn_SinStock_ExplicaConNombresYCantidades()
+    {
+        var consultor = new ConsultorFalso();
+        consultor.NewIds["GuardaDetalleSalida"] = new Queue<int>(new[] { 0 });
+        TransaccionFalsa transaccion;
+
+        ResultadoOperacion resultado = Aprobar(consultor, Datos(), new ProgresoFalso(), out transaccion);
+
+        Assert.Equal(
+            "No hay stock suficiente del producto CURVA SAP 2 1/2 PAVCO (código 5072) en ALMACEN G17-LM: hay 0 y se piden 2. (No se guardó nada).",
+            resultado.Mensaje);
     }
 
     [Fact]
@@ -570,21 +590,34 @@ public class ReqVentaAprobacionTests
     }
 
     [Fact]
-    public void AprobarEn_FalloPosteriorAlPasoDos_IndicaHastaQuePasoQuedoConfirmado()
+    public void AprobarEn_FalloPosterior_AvisaQueNoSeGuardoNada()
     {
         var consultor = new ConsultorFalso();
         consultor.Excepciones["SeparandoStockAlAprobarReqAlmacen"] = new InvalidOperationException("fallo stock");
+        TransaccionFalsa transaccion;
+
+        ResultadoOperacion resultado = Aprobar(consultor, Datos(), new ProgresoFalso(), out transaccion);
+
+        Assert.False(resultado.Ok);
+        Assert.Contains("No se guardó nada", resultado.Mensaje);
+    }
+
+    [Fact]
+    public void AprobarEn_RevisionQueNoCuadra_RevierteTodo()
+    {
+        var consultor = new ConsultorFalso { SinRevision = true };
         var progreso = new ProgresoFalso();
         TransaccionFalsa transaccion;
 
         ResultadoOperacion resultado = Aprobar(consultor, Datos(), progreso, out transaccion);
 
         Assert.False(resultado.Ok);
-        Assert.Contains("Quedó confirmado hasta el paso: Aprobar el requerimiento", resultado.Mensaje);
+        Assert.Equal(1, transaccion.Revertidas);
+        Assert.Equal(EstadoPaso.Error, progreso.Ultimo("VerificarRegistro").Estado);
     }
 
     [Fact]
-    public void AprobarEn_ExcepcionDentroDeUnTramo_RevierteElTramoYDevuelveFallo()
+    public void AprobarEn_ExcepcionAlActualizarElRequerimiento_RevierteTodo()
     {
         var consultor = new ConsultorFalso();
         consultor.Excepciones["EliminaDetalleRequerimientoAlmacen"] = new InvalidOperationException("fallo al borrar");
@@ -598,6 +631,39 @@ public class ReqVentaAprobacionTests
         Assert.Equal(0, transaccion.Confirmadas);
         Assert.Equal(EstadoPaso.Error, progreso.Ultimo(ClavesDelCatalogo()[1]).Estado);
         Assert.Empty(consultor.De("SeparandoStockAlAprobarReqAlmacen"));
+    }
+
+    // Todo o nada: la aprobación completa vive en una sola transacción.
+
+    [Fact]
+    public void AprobarEn_Exito_TodasLasLlamadasCorrenEnUnaSolaTransaccion()
+    {
+        var consultor = new ConsultorFalso();
+        TransaccionFalsa transaccion;
+
+        Aprobar(consultor, Datos(), new ProgresoFalso(), out transaccion);
+
+        Assert.Equal(1, transaccion.Confirmadas);
+        Assert.All(consultor.Llamadas, llamada => Assert.True(llamada.EnTramo, llamada.Procedimiento));
+    }
+
+    [Theory]
+    [InlineData("SeparandoStockAlAprobarReqAlmacen")]
+    [InlineData("GuardaTransferencia")]
+    [InlineData("GuardaNotaIngreso")]
+    [InlineData("AprobarTransferencia")]
+    [InlineData("ActualizaEstadoReqAlmacen")]
+    public void AprobarEn_FalloEnCualquierPaso_RevierteTodoYNoConfirmaNada(string procedimiento)
+    {
+        var consultor = new ConsultorFalso();
+        consultor.Excepciones[procedimiento] = new InvalidOperationException("fallo");
+        TransaccionFalsa transaccion;
+
+        ResultadoOperacion resultado = Aprobar(consultor, Datos(), new ProgresoFalso(), out transaccion);
+
+        Assert.False(resultado.Ok);
+        Assert.Equal(0, transaccion.Confirmadas);
+        Assert.Equal(1, transaccion.Revertidas);
     }
 
     // Validaciones del paso 1: no se escribe nada
@@ -616,10 +682,9 @@ public class ReqVentaAprobacionTests
     }
 
     [Fact]
-    public void AprobarEn_ConsultorNulo_DevuelveFalloSinLanzar()
+    public void AprobarEn_SinEjecutorDeTransaccion_DevuelveFalloSinLanzar()
     {
-        ResultadoOperacion resultado = ReqVentaAprobacion.AprobarEn(
-            null, accion => new ResultadoOperacion(true, string.Empty), Datos(), null, null);
+        ResultadoOperacion resultado = ReqVentaAprobacion.AprobarEn(null, Datos(), null, null);
 
         Assert.False(resultado.Ok);
         Assert.False(string.IsNullOrWhiteSpace(resultado.Mensaje));
@@ -824,7 +889,7 @@ public class ReqVentaAprobacionTests
     [Fact]
     public void AprobarEn_CantidadesDelDto_ReemplazanLasDeLaBaseParaEsaLinea()
     {
-        var consultor = new ConsultorFalso();
+        var consultor = new ConsultorFalso { TotalGrabado = 2.5m };
         TransaccionFalsa transaccion;
         DatosAprobacionRequerimiento datos = Datos();
         datos.CantidadesADespachar = new Dictionary<int, decimal> { { 13907, 1.5m } };
@@ -847,7 +912,7 @@ public class ReqVentaAprobacionTests
 
         Aprobar(consultor, Datos(), new ProgresoFalso(), out transaccion);
 
-        foreach (Llamada llamada in consultor.Llamadas)
+        foreach (Llamada llamada in consultor.Llamadas.Where(llamada => llamada.Sql.Contains("CALL ")))
         {
             int esperados;
             Assert.True(ArgumentosReales.TryGetValue(llamada.Procedimiento, out esperados), "Procedimiento sin firma conocida: " + llamada.Procedimiento);
