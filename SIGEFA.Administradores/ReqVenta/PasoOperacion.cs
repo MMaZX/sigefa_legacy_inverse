@@ -7,12 +7,13 @@ public sealed class PasoOperacion
 {
     // Crea el paso. La clave y el texto nulos se guardan vacíos;
     // el detalle nulo se guarda vacío para no propagar nulos.
-    public PasoOperacion(string clave, string texto, EstadoPaso estado, string detalle = null)
+    public PasoOperacion(string clave, string texto, EstadoPaso estado, string detalle = null, double? segundos = null)
     {
         this.Clave = clave ?? string.Empty;
         this.Texto = texto ?? string.Empty;
         this.Estado = estado;
         this.Detalle = detalle ?? string.Empty;
+        this.Segundos = segundos;
     }
 
     // Clave estable del paso; las actualizaciones repiten la clave.
@@ -23,6 +24,9 @@ public sealed class PasoOperacion
 
     // Estado actual del paso.
     public EstadoPaso Estado { get; }
+
+    // Segundos que tardó el paso, si quien informa los mide; nulo si no se informa.
+    public double? Segundos { get; }
 
     // Detalle de lo ocurrido, nunca nulo (cadena vacía).
     public string Detalle { get; }

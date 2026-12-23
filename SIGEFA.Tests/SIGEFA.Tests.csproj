@@ -15,6 +15,8 @@
     <Reference Include="MySql.Data">
       <HintPath>..\..\Debug_gr\MySql.Data.dll</HintPath>
     </Reference>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Configuration" />
     <Reference Include="Newtonsoft.Json">
       <HintPath>..\..\Debug_gr\Newtonsoft.Json.dll</HintPath>
@@ -38,6 +40,14 @@
   <ItemGroup>
     <Compile Include="..\SIGEFA.Administradores\ConsultaDocumento\*.cs" Link="ConsultaDocumento\%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- Actualizador de version: manifiesto, decision y hash. Solo logica pura, sin WinForms ni MySql -->
+  <ItemGroup>
+    <Compile Include="..\SIGEFA.Administradores\Actualizador\*.cs" Link="Actualizador\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <!-- Carpeta de comprobantes electronicos (RutaDocumentos de app.config) -->
+  <ItemGroup>
+    <Compile Include="..\SIGEFA.Administradores\RutasSistema\*.cs" Link="RutasSistema\%(Filename)%(Extension)" />
+  </ItemGroup>
   <!-- Texto de version del login -->
   <ItemGroup>
     <Compile Include="..\SIGEFA.Administradores\VersionApp\*.cs" Link="VersionApp\%(Filename)%(Extension)" />
@@ -54,5 +64,9 @@
   <!-- Diagnostico puro de errores al cargar un pedido pendiente en la venta -->
   <ItemGroup>
     <Compile Include="..\SIGEFA.Administradores\PedidoPendiente\*.cs" Link="PedidoPendiente\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <!-- Aceptar y rechazar transferencias entre almacenes en una sola transaccion (usa Db y ReqVenta, ya enlazados) -->
+  <ItemGroup>
+    <Compile Include="..\SIGEFA.Administradores\TransferenciaAtencion\*.cs" Link="TransferenciaAtencion\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

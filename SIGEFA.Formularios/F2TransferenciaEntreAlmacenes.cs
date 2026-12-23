@@ -2,15 +2,19 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Configuration;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Transactions;
 using System.Windows.Forms;
 using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
 using DevComponents.DotNetBar;
 using SIGEFA.Administradores;
+using SIGEFA.Administradores.ReqVenta;
+using SIGEFA.Administradores.TransferenciaAtencion;
 using SIGEFA.Entidades;
 using SIGEFA.Reportes;
 using SIGEFA.Reportes.clsReportes;
@@ -718,6 +722,11 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 					{
 						return;
 					}
+					if (UsarRutaNuevaTransferencia())
+					{
+						AceptarTransferenciaRutaNueva(sender, e);
+						return;
+					}
 					NS.NumDoc = txtNumero.Text;
 					NS.CodAlmacen = Convert.ToInt32(txtCodAlmacen.Text);
 					NS.CodCliente = 0;
@@ -891,6 +900,159 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 		Close();
 	}
 
+	private bool atendiendoTransferencia;
+
+	// Ruta nueva (VentaCierreRuta=nueva): aceptar y rechazar corren en una sola transacción, con
+	// bloqueo de la transferencia, en segundo plano y con el diálogo de pasos. La ruta legacy queda intacta.
+	private static bool UsarRutaNuevaTransferencia()
+	{
+		return ConfigurationManager.AppSettings["VentaCierreRuta"] == "nueva";
+	}
+
+	private void AceptarTransferenciaRutaNueva(object sender, EventArgs e)
+	{
+		if (atendiendoTransferencia)
+		{
+			return;
+		}
+
+		DatosAceptacionTransferencia datos = ExtraerDatosAceptacion();
+		ResultadoOperacion resultado = EjecutarConPanel(
+			"Aceptando la transferencia",
+			"Aceptando la transferencia...",
+			TransferenciaAtencionTextos.PasosAceptacion(datos),
+			progreso => TransferenciaAtencionService.Aceptar(datos, progreso),
+			anchoExtra: 200,
+			altoExtra: 130,
+			mostrarTiempo: true);
+		if (resultado == null || !resultado.Ok)
+		{
+			return;
+		}
+
+		Proceso = 3;
+		caso = 1;
+		CodTransDirecta = Convert.ToInt32(transfer.CodTransDir);
+		F2TransferenciaEntreAlmacenes_Load(sender, e);
+		((F2TransferenciasPendientes)Application.OpenForms["F2TransferenciasPendientes"])?.CargaLista();
+	}
+
+	private void RechazarTransferenciaRutaNueva(DialogResult autorizacion)
+	{
+		if (atendiendoTransferencia || autorizacion != DialogResult.OK || usuario_click == null)
+		{
+			return;
+		}
+
+		DatosRechazoTransferencia datos = new DatosRechazoTransferencia
+		{
+			CodTransferencia = Convert.ToInt32(CodTransDirecta),
+			CodRequerimientoAlmacen = transfer.codReqAlm,
+			CodUsuarioAtiende = usuario_click.CodUsuario,
+			Motivo = txtdescripcion.Text
+		};
+		ResultadoOperacion resultado = EjecutarConPanel(
+			"Rechazando la transferencia",
+			"Rechazando la transferencia...",
+			TransferenciaAtencionTextos.PasosRechazo(),
+			progreso => TransferenciaAtencionService.Rechazar(datos, progreso),
+			anchoExtra: 200,
+			mostrarTiempo: true);
+		if (resultado == null || !resultado.Ok)
+		{
+			return;
+		}
+
+		((F2TransferenciasPendientes)Application.OpenForms["F2TransferenciasPendientes"])?.CargaLista();
+		cerrarformulario();
+	}
+
+	// Muestra el diálogo de pasos (sin cancelar) y bloquea los botones mientras corre. Los errores los
+	// muestra el propio diálogo con la causa exacta; aquí no hay cuadros de mensaje sueltos.
+	private ResultadoOperacion EjecutarConPanel(
+		string titulo,
+		string texto,
+		IReadOnlyList<PasoOperacion> pasos,
+		Func<IProgress<PasoOperacion>, ResultadoOperacion> trabajo,
+		int anchoExtra = 0,
+		int altoExtra = 0,
+		bool mostrarTiempo = false)
+	{
+		atendiendoTransferencia = true;
+		btnAprobar.Enabled = false;
+		btnRechazar.Enabled = false;
+		try
+		{
+			using (frmProgresoOperacion dialogo = new frmProgresoOperacion(titulo, texto, pasos.ToList(), trabajo, anchoExtra, altoExtra, mostrarTiempo))
+			{
+				dialogo.ShowDialog(this);
+				return dialogo.Resultado;
+			}
+		}
+		finally
+		{
+			atendiendoTransferencia = false;
+			btnAprobar.Enabled = true;
+			btnRechazar.Enabled = true;
+		}
+	}
+
+	// Lee la pantalla en el hilo de la interfaz: el servicio no toca controles.
+	private DatosAceptacionTransferencia ExtraerDatosAceptacion()
+	{
+		DatosAceptacionTransferencia datos = new DatosAceptacionTransferencia
+		{
+			CodTransferencia = Convert.ToInt32(CodTransDirecta),
+			CodRequerimientoAlmacen = transfer.codReqAlm,
+			CodUsuarioAtiende = usuario_click.CodUsuario,
+			CodUsuarioTransferencia = transfer.CodUser,
+			CodUsuarioSesion = frmLogin.iCodUser,
+			CodSucursal = frmLogin.iCodSucursal,
+			AlmacenOrigen = Convert.ToInt32(txtCodAlmacen.Text),
+			AlmacenDestino = Convert.ToInt32(cmbDestino.SelectedValue),
+			NombreAlmacenOrigen = txtOrigen.Text,
+			NombreAlmacenDestino = cmbDestino.Text,
+			CodTransaccion = tran.CodTransaccion,
+			CodTipoDocumento = doc.CodTipoDocumento,
+			CodSerie = Convert.ToInt32(txtcodserie.Text),
+			Serie = txtSerie.Text,
+			NumeroDocumento = txtNumero.Text,
+			Moneda = (cmbMoneda.SelectedIndex == 1) ? 2 : 1,
+			Fecha = dtpFecha.Value,
+			Comentario = txtComentario.Text,
+			MontoBruto = Convert.ToDouble(txtBruto.Text),
+			Total = Convert.ToDouble(txtValorVenta.Text)
+		};
+		foreach (DataGridViewRow fila in dgvDetalle.Rows)
+		{
+			datos.Lineas.Add(ExtraerLineaTransferencia(fila));
+		}
+
+		return datos;
+	}
+
+	private LineaTransferencia ExtraerLineaTransferencia(DataGridViewRow fila)
+	{
+		return new LineaTransferencia
+		{
+			CodProducto = Convert.ToInt32(fila.Cells[codproducto.Name].Value),
+			CodUnidad = Convert.ToInt32(fila.Cells[codunidad.Name].Value),
+			Descripcion = Convert.ToString(fila.Cells[descripcion.Name].Value),
+			Unidad = Convert.ToString(fila.Cells[unidad.Name].Value),
+			SerieLote = Convert.ToString(fila.Cells[serielote.Name].Value) ?? "0",
+			Cantidad = Convert.ToDouble(fila.Cells[cantidad.Name].Value),
+			PrecioUnitario = Convert.ToDouble(fila.Cells[preciounit.Name].Value),
+			Subtotal = Convert.ToDouble(fila.Cells[importe.Name].Value),
+			Descuento1 = Convert.ToDouble(fila.Cells[dscto1.Name].Value),
+			Descuento2 = Convert.ToDouble(fila.Cells[dscto2.Name].Value),
+			Descuento3 = Convert.ToDouble(fila.Cells[dscto3.Name].Value),
+			Igv = Convert.ToDouble(fila.Cells[igv.Name].Value),
+			ImporteVenta = Convert.ToDouble(fila.Cells[precioventa.Name].Value),
+			PrecioReal = Convert.ToDouble(fila.Cells[precioreal.Name].Value),
+			ValoReal = Convert.ToDouble(fila.Cells[valoreal.Name].Value)
+		};
+	}
+
 	private void RecorreDetalleNI()
 	{
 		detalleNI.Clear();
@@ -986,6 +1148,11 @@ public class F2TransferenciaEntreAlmacenes : Office2007Form
 			frm.tipoVentanaAAsignarUsuario = 9;
 			frm.ventanaTransferencia = this;
 			DialogResult dr = frm.ShowDialog();
+			if (UsarRutaNuevaTransferencia())
+			{
+				RechazarTransferenciaRutaNueva(dr);
+				return;
+			}
 			if (dr == DialogResult.OK && usuario_click != null && admTransferencia.rechazado(CodTransDirecta, txtdescripcion.Text))
 			{
 				admTransferencia.atendido(CodTransDirecta, usuario_click.CodUsuario);

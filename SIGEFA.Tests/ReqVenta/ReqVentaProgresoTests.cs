@@ -52,6 +52,23 @@ namespace SIGEFA.Tests.ReqVenta
 
             public Consulta Consultar(string sql, object parametros = null)
             {
+                if (sql.Contains("verifExtorno"))
+                {
+                    return Unica(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "salidas", 1 }, { "ingresos", 1 }, { "lineasSalida", 1 }, { "lineasIngreso", 1 },
+                        { "cantidadSalida", 2m }, { "cantidadIngreso", 2m }, { "estadoReq", 12 },
+                    });
+                }
+
+                if (sql.Contains("verifPendiente"))
+                {
+                    return Unica(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "estadoReq", 12 }, { "transferenciasPendientes", 0 },
+                    });
+                }
+
                 if (sql.Contains("CALL GuardaDetalleTransferencia"))
                 {
                     return Unica(NuevaFila(NewIdDetalleTransferencia));
@@ -422,6 +439,58 @@ namespace SIGEFA.Tests.ReqVenta
             return "JUAN GR";
         }
 
+        // El paso que falló queda en Error y todos los demás informados terminan en Pendiente.
+        private static void SoloUnPasoEnError(List<PasoOperacion> informados, string claveFallida)
+        {
+            foreach (PasoOperacion paso in informados)
+            {
+                EstadoPaso esperado = paso.Clave == claveFallida ? EstadoPaso.Error : EstadoPaso.Pendiente;
+                Assert.Equal(esperado, UltimoEstado(informados, paso.Clave));
+            }
+        }
+
+        private static ReqVentaAnulacionDatos DatosConUnProducto()
+        {
+            var datos = new ReqVentaAnulacionDatos
+            {
+                NombreAlmacenSolicitante = "Tienda Centro",
+                NombreAlmacenDespacho = "Almacén Norte",
+            };
+            var linea = new SIGEFA.Administradores.TransferenciaAtencion.LineaTransferencia
+            {
+                CodProducto = 5004, Cantidad = 2, Unidad = "UND", Descripcion = "Cemento",
+            };
+            datos.Devolucion.Add(linea);
+            return datos;
+        }
+
+        [Fact]
+        public void PasosConExtorno_ConDatos_TienenUnaLineaPorProductoEnSalidaEIngreso()
+        {
+            IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAnulacionConExtorno(DatosConUnProducto());
+
+            Assert.Equal("Salida de Tienda Centro", pasos[3].Texto);
+            Assert.Equal("↓  2 UND  Cemento", pasos[4].Texto.Trim());
+            Assert.Equal("Ingreso a Almacén Norte", pasos[5].Texto);
+            Assert.Equal("↑  2 UND  Cemento", pasos[6].Texto.Trim());
+        }
+
+        [Fact]
+        public void Anular_ExtornoConFalloEnUnProducto_SoloEsaLineaQuedaEnError()
+        {
+            ConsultorFalso consultor = CasoBaseExtorno();
+            consultor.NewIdDetalleSalida = 0;
+            var progreso = new ProgresoFalso();
+
+            ResultadoAnulacion resultado = ReqVentaFlujoService.Anular(
+                8416, 18, UsuarioFalso, new TransaccionFalsa(consultor).Ejecutar, linea => { }, progreso,
+                ReqVentaTextos.PasosAnulacionConExtorno(DatosConUnProducto()));
+
+            Assert.False(resultado.Ok);
+            SoloUnPasoEnError(progreso.Informados, "SalidaProducto:0");
+            Assert.True(progreso.Informados[progreso.Informados.Count - 1].Segundos.HasValue);
+        }
+
         // Último estado informado para la clave; si nunca se informó, es Pendiente.
         private static EstadoPaso UltimoEstado(List<PasoOperacion> informados, string clave)
         {
@@ -490,7 +559,7 @@ namespace SIGEFA.Tests.ReqVenta
             }
 
             PasoOperacion ultimo = informados[informados.Count - 1];
-            Assert.Equal(ReqVentaTextos.MarcarAnulado, ultimo.Clave);
+            Assert.Equal("ConfirmarCambios", ultimo.Clave);
             Assert.Equal(EstadoPaso.Listo, ultimo.Estado);
         }
 
@@ -520,7 +589,7 @@ namespace SIGEFA.Tests.ReqVenta
             }
 
             PasoOperacion ultimo = informados[informados.Count - 1];
-            Assert.Equal(ReqVentaTextos.MarcarAnulado, ultimo.Clave);
+            Assert.Equal("ConfirmarCambios", ultimo.Clave);
             Assert.Equal(EstadoPaso.Listo, ultimo.Estado);
         }
 
@@ -540,13 +609,23 @@ namespace SIGEFA.Tests.ReqVenta
             Assert.False(transaccion.Confirmada);
 
             List<PasoOperacion> informados = progreso.Informados;
-            Assert.Equal(EstadoPaso.Listo, UltimoEstado(informados, ReqVentaTextos.ComprobarRequerimiento));
+            SoloUnPasoEnError(informados, ReqVentaTextos.RevisarStock);
             Assert.Equal(1, Contar(informados, ReqVentaTextos.RevisarStock, EstadoPaso.Error));
             Assert.False(string.IsNullOrWhiteSpace(DetalleDe(informados, ReqVentaTextos.RevisarStock, EstadoPaso.Error)));
             Assert.Equal(0, Contar(informados, ReqVentaTextos.CrearExtorno, EstadoPaso.EnCurso));
             Assert.Equal(0, Contar(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.Listo));
-            Assert.Equal(EstadoPaso.Error, UltimoEstado(informados, ReqVentaTextos.MarcarAnulado));
-            Assert.False(string.IsNullOrWhiteSpace(DetalleDe(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.Error)));
+        }
+
+        [Fact]
+        public void Anular_ConFallo_AvisaQueNoSeGuardoNada()
+        {
+            ConsultorFalso consultor = CasoBaseExtorno();
+            consultor.StockSolicitante = Stock(55, 1m, 1m);
+
+            ResultadoAnulacion resultado = ReqVentaFlujoService.Anular(
+                8416, 18, UsuarioFalso, new TransaccionFalsa(consultor).Ejecutar, linea => { });
+
+            Assert.EndsWith("No se guardó nada.", resultado.Mensaje);
         }
 
         [Fact]
@@ -578,7 +657,7 @@ namespace SIGEFA.Tests.ReqVenta
         }
 
         [Fact]
-        public void Anular_ConCommitFallido_MarcaMarcarAnuladoEnError()
+        public void Anular_ConCommitFallido_SoloGuardarTodoQuedaEnError()
         {
             ConsultorFalso consultor = PendienteSinMovimientos();
             var progreso = new ProgresoFalso();
@@ -589,10 +668,8 @@ namespace SIGEFA.Tests.ReqVenta
             Assert.False(resultado.Ok);
 
             List<PasoOperacion> informados = progreso.Informados;
-            Assert.Equal(1, Contar(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.EnCurso));
-            Assert.Equal(0, Contar(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.Listo));
-            Assert.Equal(EstadoPaso.Error, UltimoEstado(informados, ReqVentaTextos.MarcarAnulado));
-            Assert.False(string.IsNullOrWhiteSpace(DetalleDe(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.Error)));
+            SoloUnPasoEnError(informados, "ConfirmarCambios");
+            Assert.False(string.IsNullOrWhiteSpace(DetalleDe(informados, "ConfirmarCambios", EstadoPaso.Error)));
         }
 
         [Fact]
@@ -610,9 +687,7 @@ namespace SIGEFA.Tests.ReqVenta
             Assert.True(transaccion.Revertida);
 
             List<PasoOperacion> informados = progreso.Informados;
-            Assert.Equal(EstadoPaso.Listo, UltimoEstado(informados, ReqVentaTextos.ComprobarRequerimiento));
-            Assert.Equal(EstadoPaso.Listo, UltimoEstado(informados, ReqVentaTextos.RechazarTransferencias));
-            Assert.Equal(EstadoPaso.Listo, UltimoEstado(informados, ReqVentaTextos.DevolverReservas));
+            SoloUnPasoEnError(informados, ReqVentaTextos.MarcarAnulado);
             Assert.Equal(1, Contar(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.Error));
             Assert.False(string.IsNullOrWhiteSpace(DetalleDe(informados, ReqVentaTextos.MarcarAnulado, EstadoPaso.Error)));
         }

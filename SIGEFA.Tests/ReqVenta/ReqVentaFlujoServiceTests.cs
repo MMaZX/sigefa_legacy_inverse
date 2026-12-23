@@ -40,6 +40,23 @@ public class ReqVentaFlujoServiceTests
 
         public Consulta Consultar(string sql, object parametros = null)
         {
+            if (sql.Contains("verifExtorno"))
+            {
+                return new Consulta(limite => new List<Dictionary<string, object>> { new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    { "salidas", 1 }, { "ingresos", 1 }, { "lineasSalida", 1 }, { "lineasIngreso", 1 },
+                    { "cantidadSalida", 2m }, { "cantidadIngreso", 2m }, { "estadoReq", 12 },
+                } });
+            }
+
+            if (sql.Contains("verifPendiente"))
+            {
+                return new Consulta(limite => new List<Dictionary<string, object>> { new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    { "estadoReq", 12 }, { "transferenciasPendientes", 0 },
+                } });
+            }
+
             if (LanzarAlConsultar != null)
             {
                 throw LanzarAlConsultar;

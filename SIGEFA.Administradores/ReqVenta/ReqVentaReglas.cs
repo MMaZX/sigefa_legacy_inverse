@@ -31,18 +31,18 @@ public static class ReqVentaReglas
     {
         if (tipoReq != TipoReqVenta)
         {
-            return Denegar("solo requerimientos de venta: tipo recibido " + tipoReq + ".");
+            return Denegar("desde aquí solo requerimientos de venta (este es de tipo " + tipoReq + ").");
         }
 
         if (estado == Anulado)
         {
-            return Denegar("el requerimiento ya está anulado (estado 12).");
+            return Denegar("El requerimiento ya está anulado (estado 12).");
         }
 
         // EstadosAnulables es la única fuente de verdad: lo que no esté ahí se deniega.
         if (Array.IndexOf(EstadosAnulables, estado) < 0)
         {
-            return Denegar("el estado " + estado + " (" + NombreEstado(estado) + ") no admite anulación.");
+            return Denegar("No se puede anular: el requerimiento está \"" + NombreEstado(estado) + "\" (estado " + estado + "). Solo se anulan los pendientes o los aprobados y transferidos.");
         }
 
         switch (estado)

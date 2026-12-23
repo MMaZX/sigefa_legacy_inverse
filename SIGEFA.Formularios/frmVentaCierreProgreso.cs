@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using SIGEFA.Administradores.VentaCierre;
+using SIGEFA.Administradores.VentaCierreBitacora;
 using SIGEFA.Entidades;
 
 // Diálogo modal tipo lista de tareas para el cierre de una venta en la ruta nueva.
@@ -38,6 +41,16 @@ public partial class frmVentaCierreProgreso : Form
 
     // Indica si todos los procesos terminaron (éxito, advertencia o error).
     private bool terminado;
+
+    // Segundos por paso y tiempo total: cada fila arranca su reloj cuando pasa a "En curso" y lo detiene al terminar.
+    private readonly Dictionary<int, Stopwatch> relojesFila = new Dictionary<int, Stopwatch>();
+    private readonly Stopwatch relojTotal = new Stopwatch();
+    private ColumnHeader colTiempo;
+    private bool filaTotalAgregada;
+
+    // Cómo terminó cada paso posterior al guardado, para anotarlo en la bitácora con el mensaje completo.
+    private readonly List<PasoPosteriorBitacora> pasosPosteriores = new List<PasoPosteriorBitacora>();
+    private bool posterioresRegistrados;
 
     // Último bloque reportado, para control de avance.
     private int ultimoBloqueVisto;
@@ -102,6 +115,7 @@ public partial class frmVentaCierreProgreso : Form
         this.resultadosObtenidos = new List<VentaCierreResultado>();
 
         InitializeComponent();
+        agregarColumnaTiempo();
         inicializarListaPasos();
         btnCerrar.Enabled = false;
         btnCopiar.Enabled = false;
@@ -137,6 +151,7 @@ public partial class frmVentaCierreProgreso : Form
     private async void alMostrar(object sender, EventArgs e)
     {
         Progress<VentaCierreProgreso> progreso = new Progress<VentaCierreProgreso>(alRecibirProgreso);
+        relojTotal.Restart();
         try
         {
             IList<VentaCierreResultado> salida = await Task.Run(() => servicio.ejecutarOrdenAtomica(bloques, progreso));
@@ -163,6 +178,7 @@ public partial class frmVentaCierreProgreso : Form
 
             // Ejecuta los pasos posteriores en el hilo de interfaz sin bloquear la ventana
             await ejecutarAccionesPostCierre();
+            await registrarPosterioresEnBitacora();
 
             alTerminarTodo();
         }
@@ -294,6 +310,8 @@ public partial class frmVentaCierreProgreso : Form
             VentaCierrePostEjecucion ejecucion = new VentaCierrePostEjecucion(accion.paso);
             inyectarContextoNegocio(ejecucion, accion);
 
+            DateTime horaPaso = DateTime.Now;
+            Stopwatch relojPaso = Stopwatch.StartNew();
             try
             {
                 await accion.ejecutar(ejecucion);
@@ -302,6 +320,9 @@ public partial class frmVentaCierreProgreso : Form
             {
                 ejecucion.agregarError(ex);
             }
+            relojPaso.Stop();
+            escribirSegundos(fila, relojPaso.Elapsed.TotalSeconds);
+            anotarPasoPosterior(accion, ejecucion, horaPaso, (int)relojPaso.ElapsedMilliseconds);
 
             if (ejecucion.omitido)
             {
@@ -323,6 +344,58 @@ public partial class frmVentaCierreProgreso : Form
             {
                 actualizarFilaPost(fila, "Listo", null, Color.DarkGreen);
             }
+        }
+    }
+
+    // Guarda cómo terminó el paso posterior para la bitácora: frase corta y entendible en el resumen y el mensaje
+    // completo (con tipo, causa, contexto y pila) en el detalle completo.
+    private void anotarPasoPosterior(
+        VentaCierrePostAccion accion, VentaCierrePostEjecucion ejecucion, DateTime hora, int duracionMs)
+    {
+        string nombre = accion.paso.ToString();
+        if (ejecucion.omitido)
+        {
+            string motivo = !string.IsNullOrEmpty(ejecucion.detalleOmitido) ? ejecucion.detalleOmitido : "sin requerimiento";
+            pasosPosteriores.Add(new PasoPosteriorBitacora(nombre, EstadoPosterior.Omitido, hora, duracionMs, null, motivo, null));
+            return;
+        }
+        if (ejecucion.errores == null || ejecucion.errores.Count == 0)
+        {
+            pasosPosteriores.Add(new PasoPosteriorBitacora(nombre, EstadoPosterior.Ok, hora, duracionMs, null, null, null));
+            return;
+        }
+        foreach (ErrorPaso error in ejecucion.errores)
+        {
+            int codPedido;
+            int? pedido = int.TryParse(error.pedido, out codPedido) && codPedido > 0 ? codPedido : (int?)null;
+            pasosPosteriores.Add(new PasoPosteriorBitacora(
+                nombre, EstadoPosterior.Advertencia, error.hora, duracionMs, pedido,
+                MensajesAmigablesCierre.Resumir(error.paso, error.tipoExcepcion, error.mensaje),
+                error.obtenerDetalleFormateado()));
+        }
+    }
+
+    // Anota los pasos posteriores en la bitácora (una sola vez). Nunca lanza ni cambia el resultado de la venta.
+    private async Task registrarPosterioresEnBitacora()
+    {
+        if (posterioresRegistrados)
+        {
+            return;
+        }
+        posterioresRegistrados = true;
+        VentaCierreServiceConBitacora conBitacora = servicio as VentaCierreServiceConBitacora;
+        if (conBitacora == null || pasosPosteriores.Count == 0)
+        {
+            return;
+        }
+        List<PasoPosteriorBitacora> copia = new List<PasoPosteriorBitacora>(pasosPosteriores);
+        try
+        {
+            await Task.Run(() => conBitacora.RegistrarPosteriores(copia));
+        }
+        catch (Exception)
+        {
+            // El aviso ya quedó en el log local de errores; la bitácora no debe molestar.
         }
     }
 
@@ -386,16 +459,11 @@ public partial class frmVentaCierreProgreso : Form
         string texto = !string.IsNullOrEmpty(error.mensaje) ? error.mensaje : error.tipoExcepcion;
         if (string.IsNullOrEmpty(texto))
         {
-            return "Error desconocido";
+            return "No se pudo completar este paso.";
         }
 
-        texto = texto.Replace("\r", " ").Replace("\n", " ").Trim();
-        if (texto.Length > 80)
-        {
-            texto = texto.Substring(0, 77) + "...";
-        }
-
-        return texto;
+        return MensajesAmigablesCierre.Resumir(error.paso, error.tipoExcepcion, texto)
+            .Replace("\r", " ").Replace("\n", " ").Trim();
     }
 
     // Marca como listos los pasos anteriores al actual y el actual como en curso.
@@ -433,7 +501,85 @@ public partial class frmVentaCierreProgreso : Form
             lvwPasos.Items[i].UseItemStyleForSubItems = false;
             lvwPasos.Items[i].SubItems[1].Text = estado;
             lvwPasos.Items[i].SubItems[1].ForeColor = color;
+            actualizarTiempoFila(i, estado);
         }
+    }
+
+    // Arranca el reloj de la fila al pasar a "En curso" y lo detiene (mostrando los segundos) al terminar.
+    private void actualizarTiempoFila(int indice, string estado)
+    {
+        if (estado == "En curso")
+        {
+            if (!relojesFila.ContainsKey(indice))
+            {
+                relojesFila[indice] = Stopwatch.StartNew();
+            }
+            return;
+        }
+        if (estado == "Pendiente")
+        {
+            return;
+        }
+        detenerRelojFila(indice);
+    }
+
+    private void detenerRelojFila(int indice)
+    {
+        Stopwatch reloj;
+        if (!relojesFila.TryGetValue(indice, out reloj) || !reloj.IsRunning)
+        {
+            return;
+        }
+        reloj.Stop();
+        escribirSegundos(lvwPasos.Items[indice], reloj.Elapsed.TotalSeconds);
+    }
+
+    private static void escribirSegundos(ListViewItem fila, double segundos)
+    {
+        while (fila.SubItems.Count < 4)
+        {
+            fila.SubItems.Add(string.Empty);
+        }
+        fila.SubItems[3].Text = segundos.ToString("0.00", CultureInfo.CurrentCulture) + " s";
+    }
+
+    // Columna "Seg." entre Estado y Detalle; el diálogo se ensancha para que Detalle no pierda espacio.
+    private void agregarColumnaTiempo()
+    {
+        const int anchoExtra = 100;
+        colTiempo = new ColumnHeader { Text = "Seg.", Width = 60, TextAlign = HorizontalAlignment.Right };
+        lvwPasos.Columns.Add(colTiempo);
+        colTiempo.DisplayIndex = 2;
+        ClientSize = new Size(ClientSize.Width + anchoExtra, ClientSize.Height);
+        lvwPasos.Width += anchoExtra;
+        colDetalle.Width += 20;
+        lblEncabezado.Width += anchoExtra;
+        lblAvance.Width += anchoExtra;
+        lblItems.Width += anchoExtra;
+        pbItems.Width += anchoExtra;
+        txtError.Width += anchoExtra;
+        btnCerrar.Left += anchoExtra;
+    }
+
+    // Última fila: segundos que tardó todo, desde que empezó hasta que terminó (incluye el guardado y lo posterior).
+    private void agregarFilaTiempoTotal()
+    {
+        if (filaTotalAgregada)
+        {
+            return;
+        }
+        filaTotalAgregada = true;
+        relojTotal.Stop();
+        ListViewGroup resumen = new ListViewGroup("grpResumen", "Resumen");
+        lvwPasos.Groups.Add(resumen);
+        ListViewItem total = new ListViewItem("Tiempo total");
+        total.Group = resumen;
+        total.Font = new Font(lvwPasos.Font, FontStyle.Bold);
+        total.SubItems.Add(string.Empty);
+        total.SubItems.Add(string.Empty);
+        total.SubItems.Add(relojTotal.Elapsed.TotalSeconds.ToString("0.00", CultureInfo.CurrentCulture) + " s");
+        lvwPasos.Items.Add(total);
+        total.EnsureVisible();
     }
 
     // Actualiza todos los pasos transaccionales al estado indicado.
@@ -446,6 +592,7 @@ public partial class frmVentaCierreProgreso : Form
             lvwPasos.Items[i].UseItemStyleForSubItems = false;
             lvwPasos.Items[i].SubItems[1].Text = estado;
             lvwPasos.Items[i].SubItems[1].ForeColor = color;
+            actualizarTiempoFila(i, estado);
         }
     }
 
@@ -554,6 +701,15 @@ public partial class frmVentaCierreProgreso : Form
                 lvwPasos.Items.Add(fila);
             }
         }
+
+        // Cuarta columna: segundos de cada paso.
+        foreach (ListViewItem fila in lvwPasos.Items)
+        {
+            while (fila.SubItems.Count < 4)
+            {
+                fila.SubItems.Add(string.Empty);
+            }
+        }
     }
 
     // Finaliza todo el ciclo de cierre. Habilita Cerrar y, si hubo advertencias, Copiar detalle.
@@ -561,15 +717,26 @@ public partial class frmVentaCierreProgreso : Form
     {
         terminado = true;
         btnCerrar.Enabled = true;
+        agregarFilaTiempoTotal();
 
         if (erroresPostCierre.Count > 0)
         {
             lblEncabezado.Text = "Venta guardada con advertencias";
-            lblAvance.Text = "La venta se guardó correctamente, pero hubo advertencias en los pasos posteriores.";
+            lblAvance.Text = "La venta se guardó correctamente. Falló algo después de guardar (ver abajo).";
 
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("=== ADVERTENCIAS EN PASOS POSTERIORES AL GUARDADO ===");
-            sb.AppendLine("La venta fue guardada y confirmada en la base de datos.");
+            sb.AppendLine("=== QUÉ PASÓ ===");
+            sb.AppendLine("La venta se guardó y quedó confirmada. Esto falló DESPUÉS de guardar (la venta no se pierde):");
+            sb.AppendLine();
+            for (int i = 0; i < erroresPostCierre.Count; i++)
+            {
+                ErrorPaso error = erroresPostCierre[i];
+                sb.AppendLine((i + 1) + ". " + error.paso + ": "
+                    + MensajesAmigablesCierre.Resumir(error.paso, error.tipoExcepcion, error.mensaje));
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("=== DETALLE TÉCNICO (para sistemas) ===");
             sb.AppendLine("Total de advertencias: " + erroresPostCierre.Count);
             sb.AppendLine();
 
@@ -610,6 +777,12 @@ public partial class frmVentaCierreProgreso : Form
         ErrorPaso errorPosterior = new ErrorPaso("Después de guardar", ex, facturaId, serieNumero);
         VentaCierreRegistroErrores.registrarErrorPaso(errorPosterior);
         erroresPostCierre.Add(errorPosterior);
+        pasosPosteriores.Add(new PasoPosteriorBitacora(
+            "despuesDeGuardar", EstadoPosterior.Advertencia, errorPosterior.hora, null, null,
+            MensajesAmigablesCierre.Resumir(errorPosterior.paso, errorPosterior.tipoExcepcion, errorPosterior.mensaje),
+            errorPosterior.obtenerDetalleFormateado()));
+        _ = registrarPosterioresEnBitacora();
+        agregarFilaTiempoTotal();
 
         terminado = true;
         lblEncabezado.Text = "Venta guardada con advertencias";
@@ -627,6 +800,11 @@ public partial class frmVentaCierreProgreso : Form
     {
         fueExitoso = false;
         terminado = true;
+        foreach (int indice in new List<int>(relojesFila.Keys))
+        {
+            detenerRelojFila(indice);
+        }
+        agregarFilaTiempoTotal();
 
         int offsetPost = obtenerTotalFilasTransaccionales();
         for (int i = offsetPost; i < lvwPasos.Items.Count; i++)
@@ -672,6 +850,7 @@ public partial class frmVentaCierreProgreso : Form
             lvwPasos.Items[filaIndice].UseItemStyleForSubItems = false;
             lvwPasos.Items[filaIndice].SubItems[1].Text = "Error";
             lvwPasos.Items[filaIndice].SubItems[1].ForeColor = Color.Red;
+            detenerRelojFila(filaIndice);
         }
     }
 

@@ -65,12 +65,22 @@ public class ReqVentaAnulacionConExtornoTests
         public int NewIdDetalleIngreso = 9501;
         public bool AprobacionOk = true;
         public int FilasParaMarcado = 1;
+        public int Facturas;
 
         public readonly List<string> Ejecutados = new List<string>();
         public readonly List<string> Consultados = new List<string>();
 
         public Consulta Consultar(string sql, object parametros = null)
         {
+            if (sql.Contains("verifExtorno"))
+            {
+                return new Consulta(limite => new List<Dictionary<string, object>> { new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    { "salidas", 1 }, { "ingresos", 1 }, { "lineasSalida", 1 }, { "lineasIngreso", 1 },
+                    { "cantidadSalida", 2m }, { "cantidadIngreso", 2m }, { "estadoReq", 12 },
+                } });
+            }
+
             Consultados.Add(sql);
             if (sql.Contains("CALL GuardaTransferencia"))
             {
@@ -100,6 +110,21 @@ public class ReqVentaAnulacionConExtornoTests
             if (sql.Contains("CALL GuardaDetalleIngreso"))
             {
                 return Unica(NuevaFila(NewIdDetalleIngreso));
+            }
+
+            if (sql.Contains("verifNombreProducto"))
+            {
+                return Unica(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { { "nombre", "CURVA SAP 2 1/2 PAVCO" } });
+            }
+
+            if (sql.Contains("verifNombreAlmacen"))
+            {
+                return Unica(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { { "nombre", "ALMACEN D36-LM" } });
+            }
+
+            if (sql.Contains("factura_venta"))
+            {
+                return Unica(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { { "facturas", Facturas } });
             }
 
             if (sql.Contains("FROM req_almacen"))
@@ -390,6 +415,23 @@ public class ReqVentaAnulacionConExtornoTests
             3);
     }
 
+    // Las líneas originales piden 2 unidades del producto al almacén solicitante.
+    private static ConsultorFalso CasoConStock(decimal actual, decimal disponible, int facturas = 0)
+    {
+        ConsultorFalso consultor = new ConsultorFalso(
+            RequerimientoExtorno(),
+            TransferenciasSinExtorno(),
+            CabeceraOriginal(),
+            LineasOriginales(),
+            StockSolicitante(actual, disponible),
+            StockDespacho(100m, 100m),
+            Factor(1m),
+            4,
+            3);
+        consultor.Facturas = facturas;
+        return consultor;
+    }
+
     // La cadena de BD para integración se toma TAL CUAL viene de SIGEFA_TEST_CONN.
     // La normalización de AllowUserVariables la debe resolver la biblioteca de datos (Db / ConsultorMySql).
     private static string CadenaBd()
@@ -454,6 +496,55 @@ public class ReqVentaAnulacionConExtornoTests
         Assert.False(resultado.Ok);
         Assert.Contains("stock", resultado.Mensaje, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(consultor.Ejecutados, s => s.Contains("UPDATE req_almacen"));
+    }
+
+    // Sin factura, el disponible en cero es la reserva del propio requerimiento: la aprobación del extorno la repone.
+    [Fact]
+    public void AnularConExtorno_SinFacturaDisponibleCeroYActualSuficiente_Anula()
+    {
+        ResultadoAnulacion resultado = ReqVentaAnulacionConExtorno.AnularConExtorno(CasoConStock(2m, 0m), 8416, 18);
+
+        Assert.True(resultado.Ok, resultado.Mensaje);
+    }
+
+    // El mensaje lo lee quien usa el sistema: nombres de producto y almacén, y las dos cantidades.
+    [Fact]
+    public void AnularConExtorno_StockInsuficiente_ExplicaConNombresYCantidades()
+    {
+        ResultadoAnulacion resultado = ReqVentaAnulacionConExtorno.AnularConExtorno(CasoConStock(1m, 1m), 8416, 18);
+
+        Assert.Equal(
+            "Stock insuficiente de CURVA SAP 2 1/2 PAVCO (código 5004): en ALMACEN D36-LM hay 1 y se necesitan 2 para la devolución.",
+            resultado.Mensaje);
+    }
+
+    [Fact]
+    public void AnularConExtorno_ActualInsuficienteAunqueSobreDisponible_Denega()
+    {
+        ConsultorFalso consultor = CasoConStock(1m, 100m);
+
+        ResultadoAnulacion resultado = ReqVentaAnulacionConExtorno.AnularConExtorno(consultor, 8416, 18);
+
+        Assert.False(resultado.Ok);
+        Assert.Contains("Stock insuficiente", resultado.Mensaje, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(consultor.Consultados, s => s.Contains("CALL Guarda"));
+    }
+
+    // Decisión del usuario (2026-12-23): un pedido facturado no bloquea la anulación.
+    [Fact]
+    public void AnularConExtorno_ConFacturaYDisponibleInsuficiente_Anula()
+    {
+        ResultadoAnulacion resultado = ReqVentaAnulacionConExtorno.AnularConExtorno(CasoConStock(2m, 0m, facturas: 1), 8416, 18);
+
+        Assert.True(resultado.Ok, resultado.Mensaje);
+    }
+
+    [Fact]
+    public void AnularConExtorno_ConFacturaYStockCompleto_Anula()
+    {
+        ResultadoAnulacion resultado = ReqVentaAnulacionConExtorno.AnularConExtorno(CasoConStock(2m, 2m, facturas: 1), 8416, 18);
+
+        Assert.True(resultado.Ok, resultado.Mensaje);
     }
 
     [Fact]
@@ -689,6 +780,8 @@ public class ReqVentaAnulacionConExtornoTests
             Assert.NotNull(resultadoDentro);
             Assert.False(resultadoDentro.Ok);
             Assert.Contains("Stock insuficiente", resultadoDentro.Mensaje, StringComparison.OrdinalIgnoreCase);
+            // Con la base real los nombres se leen de verdad (no caen al código).
+            Assert.Contains("(código 5004): en ALMACEN D36-LM hay 0", resultadoDentro.Mensaje);
 
             var verificacion = new ConsultorMySql(cadena);
             Dictionary<string, object> stockDespues = verificacion.Consultar(consultaStock).First();
@@ -696,6 +789,99 @@ public class ReqVentaAnulacionConExtornoTests
             Assert.Equal(disponibleAntes, stockDespues.Valor<decimal>("stockdisponible"));
             Assert.Equal(13, ReqVentaConsultas.ObtenerRequerimiento(verificacion, 8416, false).Valor<int>("estado"));
             Assert.Equal(maximoAntes, Convert.ToInt64(verificacion.Consultar("SELECT IFNULL(MAX(codTransDir), 0) AS maximo FROM transferencia").First()["maximo"]));
+        }
+        finally
+        {
+            Db.CadenaConexion = cadenaPrevia;
+        }
+    }
+
+    // Con factura (así está 8416 en la BD dev) y disponible en cero también anula; el trigger no repone el disponible.
+    [HechoConBd]
+    public void AnularConExtorno_Req8416_FacturadoConDisponibleEnCero_Anula()
+    {
+        string cadena = CadenaBd();
+        string cadenaPrevia = Db.CadenaConexion;
+        Db.CadenaConexion = cadena;
+
+        try
+        {
+            var lectura = new ConsultorMySql(cadena);
+            Dictionary<string, object> facturas = lectura.Consultar(
+                "SELECT COUNT(*) AS n FROM factura_venta f INNER JOIN req_almacen r ON f.codPedido = r.codPedidoVenta " +
+                "WHERE r.id_req_almacen = 8416 AND r.estado = 13").First();
+            if (facturas.Valor<int>("n") == 0)
+            {
+                return;
+            }
+
+            ResultadoAnulacion resultadoDentro = null;
+            try
+            {
+                Db.Transaccion(tx =>
+                {
+                    tx.Ejecutar("UPDATE productoalmacen SET stockactual = 100, stockdisponible = 0 WHERE codProducto = 5004 AND codAlmacen = 4");
+                    resultadoDentro = ReqVentaAnulacionConExtorno.AnularConExtorno(tx, 8416, 18);
+                    throw new ReversionEsperada();
+                });
+            }
+            catch (ReversionEsperada)
+            {
+            }
+
+            Assert.True(resultadoDentro.Ok, resultadoDentro.Mensaje);
+        }
+        finally
+        {
+            Db.CadenaConexion = cadenaPrevia;
+        }
+    }
+
+    // Integración con los triggers reales: el requerimiento 8416 tiene su stock reservado (disponible 0) y actual de
+    // sobra. Debe anular con líneas por producto y dejar el disponible del solicitante en 0, nunca negativo.
+    // Todo ocurre dentro de la transacción, que siempre se revierte.
+    [HechoConBd]
+    public void AnularConExtorno_Req8416_ConDisponibleEnCero_AnulaSinDejarDisponibleNegativo()
+    {
+        string cadena = CadenaBd();
+        string cadenaPrevia = Db.CadenaConexion;
+        Db.CadenaConexion = cadena;
+
+        try
+        {
+            var lectura = new ConsultorMySql(cadena);
+            Dictionary<string, object> antes = ReqVentaConsultas.ObtenerRequerimiento(lectura, 8416, false);
+            if (antes == null || antes.Valor<int>("tipo_req") != 2 || antes.Valor<int>("estado") != 13)
+            {
+                return;
+            }
+
+            ResultadoAnulacion resultadoDentro = null;
+            ReqVentaAnulacionDatos datos = null;
+            decimal disponibleDentro = -1m;
+            try
+            {
+                Db.Transaccion(tx =>
+                {
+                    tx.Ejecutar("UPDATE productoalmacen SET stockactual = 100, stockdisponible = 0 WHERE codProducto = 5004 AND codAlmacen = 4");
+                    // 8416 tiene factura en la BD dev: se desvincula del pedido solo dentro de esta transacción.
+                    tx.Ejecutar("UPDATE req_almacen SET codPedidoVenta = NULL WHERE id_req_almacen = 8416");
+                    datos = ReqVentaAnulacionDatos.Cargar(tx, 8416);
+                    resultadoDentro = ReqVentaAnulacionConExtorno.AnularConExtorno(tx, 8416, 18);
+                    disponibleDentro = tx.Consultar("SELECT stockdisponible FROM productoalmacen WHERE codProducto = 5004 AND codAlmacen = 4")
+                        .First().Valor<decimal>("stockdisponible");
+                    throw new ReversionEsperada();
+                });
+            }
+            catch (ReversionEsperada)
+            {
+            }
+
+            Assert.True(resultadoDentro.Ok, resultadoDentro.Mensaje);
+            Assert.Equal(0m, disponibleDentro);
+            Assert.NotEmpty(datos.Devolucion);
+            Assert.False(string.IsNullOrWhiteSpace(datos.Devolucion[0].Descripcion));
+            Assert.False(string.IsNullOrWhiteSpace(datos.NombreAlmacenSolicitante));
         }
         finally
         {

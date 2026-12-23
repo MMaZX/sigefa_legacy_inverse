@@ -39,6 +39,12 @@ public sealed class BitacoraCierre
     private bool _enRespaldo;
     private bool _finalizado;
 
+    // Id de la fila de venta_cierre_log de este intento; 0 si la cabecera no se pudo crear.
+    public long LogId
+    {
+        get { return _logId; }
+    }
+
     public BitacoraCierre(IBitacoraRepositorio repositorio, IRespaldoArchivo respaldo, Func<DateTime> reloj)
     {
         _repositorio = repositorio;

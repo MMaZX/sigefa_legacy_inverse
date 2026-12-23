@@ -89,7 +89,7 @@ public class ReqVentaAprobacionIntegracionTests
                         codReq, CodUser, CodAutorizador, "Entregar hoy", "77", 18.0, fechaIngreso);
 
                     PrepararEsperados(tx, lineas);
-                    resultado = ReqVentaAprobacion.AprobarEn(tx, accion => accion(tx), datos, progreso, null);
+                    resultado = ReqVentaAprobacion.AprobarEn(accion => accion(tx), datos, progreso, null);
 
                     Assert.True(resultado.Ok, resultado.Mensaje);
                     VerificarRequerimiento(tx, codReq, lineas);
@@ -105,7 +105,7 @@ public class ReqVentaAprobacionIntegracionTests
             }
 
             Assert.NotNull(resultado);
-            Assert.Equal(8, ReqVentaTextos.PasosAprobacion().Count);
+            Assert.Equal(10, ReqVentaTextos.PasosAprobacion().Count);
             foreach (PasoOperacion paso in ReqVentaTextos.PasosAprobacion())
             {
                 Assert.Equal(EstadoPaso.Listo, progreso.Ultimo(paso.Clave).Estado);
@@ -120,6 +120,110 @@ public class ReqVentaAprobacionIntegracionTests
             Assert.Equal(0, despues.Consultar(
                 "SELECT COUNT(*) AS total FROM req_almacen WHERE num_documento = @num",
                 new { num = numDoc }).First().Valor<long>("total"));
+        }
+        finally
+        {
+            Db.CadenaConexion = previa;
+        }
+    }
+
+    // Falla justo al crear la nota de ingreso, cuando ya se aprobó, se reservó y salió el stock.
+    private sealed class FallaEnElIngreso : IConsultor
+    {
+        private readonly IConsultor _base;
+
+        public FallaEnElIngreso(IConsultor consultor)
+        {
+            _base = consultor;
+        }
+
+        public Consulta Consultar(string sql, object parametros = null)
+        {
+            if (sql.Contains("CALL GuardaNotaIngreso"))
+            {
+                throw new InvalidOperationException("fallo provocado en el ingreso");
+            }
+
+            return _base.Consultar(sql, parametros);
+        }
+
+        public ResultadoEjecucion Ejecutar(string sql, object parametros = null)
+        {
+            return _base.Ejecutar(sql, parametros);
+        }
+    }
+
+    // Con los procedimientos y triggers reales: un SAVEPOINT hace de transacción de la aprobación, de modo que el
+    // rollback es real y nada sale de la transacción exterior, que también se revierte.
+    [HechoConBd]
+    public void AprobarEn_FalloEnElIngreso_NoDejaNadaGrabado()
+    {
+        string cadena = HechoConBdAttribute.CadenaConexion();
+        string previa = Db.CadenaConexion;
+        Db.CadenaConexion = cadena;
+        try
+        {
+            var lectura = new ConsultorMySql(cadena);
+            Dictionary<string, object> base5273 = lectura.Consultar(
+                "SELECT cod_tipo_documento, cod_serie, num_serie, cod_almacen_registro, cod_user_registro " +
+                "FROM req_almacen WHERE id_req_almacen = 5273").First();
+            if (base5273 == null)
+            {
+                return;
+            }
+
+            try
+            {
+                Db.Transaccion(tx =>
+                {
+                    string numDoc = "ZZT" + Guid.NewGuid().ToString("N").Substring(0, 10).ToUpperInvariant();
+                    List<Linea> lineas = CrearRequerimientoPendiente(tx, base5273, numDoc, out int codReq);
+                    PrepararEsperados(tx, lineas);
+                    var antes = new Dictionary<string, long>();
+                    foreach (string tabla in Tablas)
+                    {
+                        antes[tabla] = Contar(tx, tabla);
+                    }
+
+                    var datos = new DatosAprobacionRequerimiento(
+                        codReq, CodUser, CodAutorizador, "Entregar hoy", "77", 18.0, DateTime.Now);
+                    ResultadoOperacion resultado = ReqVentaAprobacion.AprobarEn(
+                        accion =>
+                        {
+                            tx.Ejecutar("SAVEPOINT aprobacion");
+                            try
+                            {
+                                return accion(new FallaEnElIngreso(tx));
+                            }
+                            catch
+                            {
+                                tx.Ejecutar("ROLLBACK TO SAVEPOINT aprobacion");
+                                throw;
+                            }
+                        },
+                        datos, null, null);
+
+                    Assert.False(resultado.Ok);
+                    foreach (string tabla in Tablas)
+                    {
+                        Assert.Equal(antes[tabla], Contar(tx, tabla));
+                    }
+
+                    Assert.Equal(ReqVentaReglas.Pendiente, tx.Consultar(
+                        "SELECT estado FROM req_almacen WHERE id_req_almacen = @id", new { id = codReq }).First().Valor<int>("estado"));
+                    foreach (Linea linea in lineas)
+                    {
+                        Dictionary<string, object> despacho = StockDe(tx, linea.CodProducto, AlmacenDespacho);
+                        Assert.Equal(linea.StockActualAntes, despacho.Valor<decimal>("stockactual"));
+                        Assert.Equal(linea.StockDisponibleAntes, despacho.Valor<decimal>("stockdisponible"));
+                    }
+
+                    throw new ReversionEsperada();
+                });
+            }
+            catch (ReversionEsperada)
+            {
+            }
         }
         finally
         {
