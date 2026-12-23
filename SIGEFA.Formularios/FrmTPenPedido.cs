@@ -380,14 +380,25 @@ public class FrmTPenPedido : Office2007Form
 			return;
 		}
 
+		// Nombres y productos solo para el diálogo: si no se pueden leer, se muestran los pasos sin productos.
+		ReqVentaAnulacionDatos datos = null;
+		try
+		{
+			datos = ReqVentaAnulacionDatos.Cargar(codReqAlm);
+		}
+		catch (Exception ex)
+		{
+			ReqVentaRegistroErrores.Registrar("Anulación de requerimiento | Req: " + codReqAlm + " | No se pudieron leer los productos: " + ex.Message);
+		}
+
 		IList<PasoOperacion> pasosIniciales;
 		switch (codEstado)
 		{
 			case 7:
-				pasosIniciales = ReqVentaTextos.PasosAnulacionPendiente().ToList();
+				pasosIniciales = ReqVentaTextos.PasosAnulacionPendiente(datos).ToList();
 				break;
 			case 13:
-				pasosIniciales = ReqVentaTextos.PasosAnulacionConExtorno().ToList();
+				pasosIniciales = ReqVentaTextos.PasosAnulacionConExtorno(datos).ToList();
 				break;
 			default:
 				pasosIniciales = null;
@@ -400,7 +411,10 @@ public class FrmTPenPedido : Office2007Form
 			"Anulando el requerimiento",
 			"Anulando el requerimiento...",
 			pasosIniciales,
-			progreso => ResultadoOperacion.De(ReqVentaFlujoService.Anular(codReqAlm, codUser, progreso))))
+			progreso => ResultadoOperacion.De(ReqVentaFlujoService.Anular(codReqAlm, codUser, progreso, pasosIniciales?.ToList())),
+			anchoExtra: 200,
+			altoExtra: 130,
+			mostrarTiempo: true))
 		{
 			dialogo.ShowDialog(this);
 		}

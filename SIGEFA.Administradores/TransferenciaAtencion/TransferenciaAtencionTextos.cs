@@ -17,8 +17,8 @@ public static class TransferenciaAtencionTextos
     public const string Verificar = "VerificarRegistro";
     public const string Confirmar = "ConfirmarCambios";
 
-    private const string FlechaSalida = "↓";
-    private const string FlechaIngreso = "↑";
+    internal const string FlechaSalida = "↓";
+    internal const string FlechaIngreso = "↑";
     private const string Sangria = "        ";
 
     // Clave del paso de un producto dentro de la salida (indice base cero de la línea).

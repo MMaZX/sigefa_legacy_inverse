@@ -49,6 +49,14 @@ public class ReqVentaAnulacionPendienteTests
 
         public Consulta Consultar(string sql, object parametros = null)
         {
+            if (sql.Contains("verifPendiente"))
+            {
+                return new Consulta(limite => new List<Dictionary<string, object>> { new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    { "estadoReq", 12 }, { "transferenciasPendientes", 0 },
+                } });
+            }
+
             if (sql.Contains("FROM req_almacen"))
             {
                 return Unica(_requerimiento);

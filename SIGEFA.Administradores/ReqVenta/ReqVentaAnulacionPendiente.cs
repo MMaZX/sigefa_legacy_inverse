@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SIGEFA.Administradores.TransferenciaAtencion;
 using SIGEFA.Conexion;
 
 namespace SIGEFA.Administradores.ReqVenta;
@@ -77,7 +78,7 @@ public static class ReqVentaAnulacionPendiente
 
         Informar(progreso, ReqVentaTextos.DevolverReservas, EstadoPaso.EnCurso);
         int almacenDespacho = requerimiento.Valor<int>("cod_almacen_despacho");
-        ResultadoAnulacion devolucion = DevolverReservas(consultor, codReq, almacenDespacho);
+        ResultadoAnulacion devolucion = DevolverReservas(consultor, codReq, almacenDespacho, progreso);
         if (!devolucion.Ok)
         {
             return FalloDePaso(progreso, ReqVentaTextos.DevolverReservas, devolucion.Mensaje);
@@ -85,7 +86,6 @@ public static class ReqVentaAnulacionPendiente
 
         Informar(progreso, ReqVentaTextos.DevolverReservas, EstadoPaso.Listo);
 
-        // Solo se informa el inicio: Listo lo marca el servicio tras confirmar la transacción.
         Informar(progreso, ReqVentaTextos.MarcarAnulado, EstadoPaso.EnCurso);
         ResultadoEjecucion marcado = consultor.Ejecutar(
             "UPDATE req_almacen SET estado = 12, fecha_anulo = NOW(), cod_user_anulo = @user WHERE id_req_almacen = @id",
@@ -95,6 +95,16 @@ public static class ReqVentaAnulacionPendiente
             return FalloDePaso(progreso, ReqVentaTextos.MarcarAnulado, "no se pudo marcar como anulado el requerimiento " + codReq + ".");
         }
 
+        Informar(progreso, ReqVentaTextos.MarcarAnulado, EstadoPaso.Listo);
+
+        Informar(progreso, ReqVentaTextos.Verificar, EstadoPaso.EnCurso);
+        ResultadoAnulacion revision = Revisar(consultor, codReq);
+        if (!revision.Ok)
+        {
+            return FalloDePaso(progreso, ReqVentaTextos.Verificar, revision.Mensaje);
+        }
+
+        Informar(progreso, ReqVentaTextos.Verificar, EstadoPaso.Listo);
         return new ResultadoAnulacion(true, "requerimiento " + codReq + " anulado.");
     }
 
@@ -126,13 +136,30 @@ public static class ReqVentaAnulacionPendiente
         return new ResultadoAnulacion(true, string.Empty);
     }
 
+    // Revisión dentro de la transacción: el requerimiento quedó anulado y sin transferencias por atender.
+    private static ResultadoAnulacion Revisar(IConsultor consultor, int codReq)
+    {
+        Dictionary<string, object> fila = consultor.Consultar(
+            "SELECT 1 AS verifPendiente, " +
+            "(SELECT estado FROM req_almacen WHERE id_req_almacen = @id) AS estadoReq, " +
+            "(SELECT COUNT(*) FROM transferencia WHERE id_req_almacen = @id AND codDocExtornacion IS NULL AND estado + 0 = 1 AND pendiente + 0 = 1) AS transferenciasPendientes",
+            new { id = codReq }).First();
+        if (fila == null || fila.Valor<int>("estadoReq") != ReqVentaReglas.Anulado || fila.Valor<int>("transferenciasPendientes") != 0)
+        {
+            return Fallo("al revisar, el requerimiento " + codReq + " no quedó anulado o aún tiene transferencias pendientes.");
+        }
+
+        return new ResultadoAnulacion(true, string.Empty);
+    }
+
     // Devuelve el stock reservado solo de los detalles con pendiente aprobada mayor
     // que cero (los pendientes suelen tener cero). Replica en C# la lógica de
     // RetornandoStockAlAnularReqAlmacen sin invocarlo: ese procedimiento recibe
     // la cantidad como decimal sin escala y redondea (defecto 3), y sus SELECT
     // INTO dejan el factor en NULL cuando no hay fila (defecto 5).
-    private static ResultadoAnulacion DevolverReservas(IConsultor consultor, int codReq, int almacenDespacho)
+    private static ResultadoAnulacion DevolverReservas(IConsultor consultor, int codReq, int almacenDespacho, IProgress<PasoOperacion> progreso)
     {
+        int indice = 0;
         List<Dictionary<string, object>> detalle = ReqVentaConsultas.ObtenerDetalle(consultor, codReq);
         foreach (Dictionary<string, object> linea in detalle)
         {
@@ -144,11 +171,15 @@ public static class ReqVentaAnulacionPendiente
 
             int producto = linea.Valor<int>("cod_producto");
             int unidad = linea.Valor<int>("cod_unidad");
+            string clave = TransferenciaAtencionTextos.ClaveIngresoProducto(indice++);
+            Informar(progreso, clave, EstadoPaso.EnCurso);
             ResultadoAnulacion devolucion = DevolverReserva(consultor, almacenDespacho, producto, unidad, pendienteAprobada);
             if (!devolucion.Ok)
             {
                 return devolucion;
             }
+
+            Informar(progreso, clave, EstadoPaso.Listo);
         }
 
         return new ResultadoAnulacion(true, string.Empty);
@@ -161,7 +192,7 @@ public static class ReqVentaAnulacionPendiente
     {
         if (almacen <= 0)
         {
-            return Fallo("el almacén de despacho no es válido para devolver el stock del producto " + producto + ".");
+            return Fallo("no se sabe en qué almacén de despacho liberar el stock de " + ReqVentaNombres.Producto(consultor, producto) + ".");
         }
 
         Dictionary<string, object> existencia = consultor.Consultar(
@@ -169,14 +200,14 @@ public static class ReqVentaAnulacionPendiente
             new { prod = producto, alm = almacen }).First();
         if (existencia == null)
         {
-            return Fallo("no hay fila de stock para el producto " + producto + " en el almacén " + almacen + ".");
+            return Fallo(ReqVentaNombres.Producto(consultor, producto) + " no tiene stock registrado en " + ReqVentaNombres.Almacen(consultor, almacen) + ".");
         }
 
         int? unidadBase = existencia.Valor<int?>("Unidad");
         decimal? disponible = existencia.Valor<decimal?>("stockdisponible");
         if (!unidadBase.HasValue || !disponible.HasValue)
         {
-            return Fallo("el stock del producto " + producto + " en el almacén " + almacen + " está incompleto.");
+            return Fallo("el stock de " + ReqVentaNombres.Producto(consultor, producto) + " en " + ReqVentaNombres.Almacen(consultor, almacen) + " está incompleto. Avise a sistemas.");
         }
 
         Dictionary<string, object> equivalencia = consultor.Consultar(
@@ -184,13 +215,13 @@ public static class ReqVentaAnulacionPendiente
             new { prod = producto, unidad = unidad, baseUnd = unidadBase.Value }).First();
         if (equivalencia == null)
         {
-            return Fallo("no hay factor de unidad para el producto " + producto + ".");
+            return Fallo(ReqVentaNombres.Producto(consultor, producto) + " no tiene configurada la conversión de unidades. Avise a sistemas.");
         }
 
         decimal? factor = equivalencia.Valor<decimal?>("factor");
         if (!factor.HasValue || factor.Value <= 0)
         {
-            return Fallo("el factor de unidad del producto " + producto + " no es válido.");
+            return Fallo("la conversión de unidades de " + ReqVentaNombres.Producto(consultor, producto) + " no es válida. Avise a sistemas.");
         }
 
         // El cálculo se hace en C# con decimal exacto, sin el redondeo del procedimiento.
@@ -200,7 +231,7 @@ public static class ReqVentaAnulacionPendiente
             new { monto = monto, prod = producto, alm = almacen });
         if (devolucion.FilasAfectadas != 1)
         {
-            return Fallo("no se pudo devolver el stock del producto " + producto + ".");
+            return Fallo("no se pudo liberar el stock reservado de " + ReqVentaNombres.Producto(consultor, producto) + ".");
         }
 
         return new ResultadoAnulacion(true, string.Empty);

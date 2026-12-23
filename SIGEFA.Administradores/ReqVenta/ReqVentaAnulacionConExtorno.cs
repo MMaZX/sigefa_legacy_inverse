@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SIGEFA.Administradores.TransferenciaAtencion;
 using SIGEFA.Conexion;
 
 namespace SIGEFA.Administradores.ReqVenta;
@@ -81,12 +82,12 @@ public static class ReqVentaAnulacionConExtorno
 
         if (vigentesSinExtorno.Count == 0)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "El requerimiento " + codReq + " no tiene ninguna transferencia original sin extorno.");
+            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "El requerimiento " + codReq + " no tiene una transferencia original que se pueda devolver. Avise a sistemas.");
         }
 
         if (vigentesSinExtorno.Count > 1)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "El requerimiento " + codReq + " tiene más de una transferencia original sin extorno.");
+            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "El requerimiento " + codReq + " tiene más de una transferencia original sin devolver. Avise a sistemas.");
         }
 
         int codTransOriginal = vigentesSinExtorno[0].Valor<int>("codTransDir");
@@ -98,7 +99,7 @@ public static class ReqVentaAnulacionConExtorno
             new { id = codTransOriginal }).First();
         if (originalHeader == null)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "No se encontró la cabecera de la transferencia original " + codTransOriginal + ".");
+            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "No se encontró la transferencia original " + codTransOriginal + ". Avise a sistemas.");
         }
 
         // Leer detalles de la transferencia original
@@ -110,7 +111,7 @@ public static class ReqVentaAnulacionConExtorno
             new { id = codTransOriginal }).Get();
         if (lineasOriginal.Count == 0)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "La transferencia original " + codTransOriginal + " no tiene líneas de detalle.");
+            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, "La transferencia original " + codTransOriginal + " no tiene productos. Avise a sistemas.");
         }
 
         Informar(progreso, ReqVentaTextos.ComprobarRequerimiento, EstadoPaso.Listo);
@@ -121,7 +122,7 @@ public static class ReqVentaAnulacionConExtorno
 
         // 3. Bloqueo de productoalmacen y validación de stock con el factor de unidad ANTES de GuardaDetalleSalida
         Informar(progreso, ReqVentaTextos.RevisarStock, EstadoPaso.EnCurso);
-        ResultadoAnulacion validacionStock = ValidarYBloquearStock(consultor, lineasOriginal, almacenSolicitante, almacenDespacho);
+        ResultadoAnulacion validacionStock = ValidarYBloquearStock(consultor, lineasOriginal, almacenSolicitante, almacenDespacho, out Dictionary<int, decimal> disponiblesAntes);
         if (!validacionStock.Ok)
         {
             return FalloDePaso(progreso, ReqVentaTextos.RevisarStock, validacionStock.Mensaje);
@@ -135,7 +136,7 @@ public static class ReqVentaAnulacionConExtorno
         int idExtorno = InsertarCabeceraExtorno(consultor, codReq, codTransOriginal, originalHeader, almacenSolicitante, almacenDespacho, codUser);
         if (idExtorno <= 0)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.CrearExtorno, "Fallo al registrar la cabecera de transferencia de extorno (newid = 0).");
+            return FalloDePaso(progreso, ReqVentaTextos.CrearExtorno, "No se pudo crear la devolución (documento de extorno).");
         }
 
         ResultadoAnulacion resDetExt = InsertarDetallesExtorno(consultor, idExtorno, lineasOriginal, almacenSolicitante, almacenDespacho, codUser);
@@ -151,10 +152,10 @@ public static class ReqVentaAnulacionConExtorno
         int idNotaSalida = InsertarCabeceraNotaSalida(consultor, idExtorno, originalHeader, almacenSolicitante, codUser);
         if (idNotaSalida <= 0)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.RegistrarSalida, "Fallo al registrar la cabecera de nota de salida para el extorno (newid = 0).");
+            return FalloDePaso(progreso, ReqVentaTextos.RegistrarSalida, "No se pudo registrar la salida de la devolución.");
         }
 
-        ResultadoAnulacion resDetSalida = InsertarDetallesNotaSalida(consultor, idNotaSalida, lineasOriginal, almacenSolicitante, codUser);
+        ResultadoAnulacion resDetSalida = InsertarDetallesNotaSalida(consultor, idNotaSalida, lineasOriginal, almacenSolicitante, codUser, progreso);
         if (!resDetSalida.Ok)
         {
             return FalloDePaso(progreso, ReqVentaTextos.RegistrarSalida, resDetSalida.Mensaje);
@@ -167,10 +168,10 @@ public static class ReqVentaAnulacionConExtorno
         int idNotaIngreso = InsertarCabeceraNotaIngreso(consultor, idExtorno, originalHeader, almacenDespacho, codUser);
         if (idNotaIngreso <= 0)
         {
-            return FalloDePaso(progreso, ReqVentaTextos.RegistrarIngreso, "Fallo al registrar la cabecera de nota de ingreso para el extorno (newid = 0).");
+            return FalloDePaso(progreso, ReqVentaTextos.RegistrarIngreso, "No se pudo registrar el ingreso de la devolución.");
         }
 
-        ResultadoAnulacion resDetIngreso = InsertarDetallesNotaIngreso(consultor, idNotaIngreso, lineasOriginal, almacenDespacho, monedaCabecera, codUser);
+        ResultadoAnulacion resDetIngreso = InsertarDetallesNotaIngreso(consultor, idNotaIngreso, lineasOriginal, almacenDespacho, monedaCabecera, codUser, progreso);
         if (!resDetIngreso.Ok)
         {
             return FalloDePaso(progreso, ReqVentaTextos.RegistrarIngreso, resDetIngreso.Mensaje);
@@ -188,8 +189,7 @@ public static class ReqVentaAnulacionConExtorno
 
         Informar(progreso, ReqVentaTextos.AprobarExtorno, EstadoPaso.Listo);
 
-        // 9. Marcar el requerimiento como anulado (12). Solo se informa el inicio:
-        // Listo lo marca el servicio tras confirmar la transacción.
+        // 9. Marcar el requerimiento como anulado (12).
         Informar(progreso, ReqVentaTextos.MarcarAnulado, EstadoPaso.EnCurso);
         ResultadoEjecucion marcado = consultor.Ejecutar(
             "UPDATE req_almacen SET estado = 12, fecha_anulo = NOW(), cod_user_anulo = @user WHERE id_req_almacen = @id",
@@ -199,15 +199,91 @@ public static class ReqVentaAnulacionConExtorno
             return FalloDePaso(progreso, ReqVentaTextos.MarcarAnulado, "No se pudo marcar como anulado el requerimiento " + codReq + ".");
         }
 
+        Informar(progreso, ReqVentaTextos.MarcarAnulado, EstadoPaso.Listo);
+
+        // 10. Revisar lo escrito antes de que el llamador confirme.
+        Informar(progreso, ReqVentaTextos.Verificar, EstadoPaso.EnCurso);
+        ResultadoAnulacion revision = Revisar(consultor, codReq, idExtorno, lineasOriginal, almacenSolicitante, disponiblesAntes);
+        if (!revision.Ok)
+        {
+            return FalloDePaso(progreso, ReqVentaTextos.Verificar, revision.Mensaje);
+        }
+
+        Informar(progreso, ReqVentaTextos.Verificar, EstadoPaso.Listo);
         return new ResultadoAnulacion(true, "Requerimiento " + codReq + " anulado con extorno " + idExtorno + ".");
+    }
+
+    // Una salida y un ingreso con las mismas líneas y cantidades, el requerimiento anulado y, sin factura, el
+    // disponible del almacén solicitante sin quedar negativo por esta anulación.
+    private static ResultadoAnulacion Revisar(
+        IConsultor consultor,
+        int codReq,
+        int idExtorno,
+        List<Dictionary<string, object>> lineas,
+        int almacenSolicitante,
+        Dictionary<int, decimal> disponiblesAntes)
+    {
+        Dictionary<string, object> fila = consultor.Consultar(
+            "SELECT 1 AS verifExtorno, " +
+            "(SELECT COUNT(*) FROM notasalida WHERE codTransferecia = @ext) AS salidas, " +
+            "(SELECT COUNT(*) FROM notaingreso WHERE codTransferencia = @ext) AS ingresos, " +
+            "(SELECT COUNT(*) FROM detallenotasalida d JOIN notasalida n ON n.codNotaSalida = d.codNotaSalida WHERE n.codTransferecia = @ext) AS lineasSalida, " +
+            "(SELECT COUNT(*) FROM detallenotaingreso d JOIN notaingreso n ON n.codNotaIngreso = d.codNotaIngreso WHERE n.codTransferencia = @ext) AS lineasIngreso, " +
+            "(SELECT IFNULL(SUM(d.cantidad), 0) FROM detallenotasalida d JOIN notasalida n ON n.codNotaSalida = d.codNotaSalida WHERE n.codTransferecia = @ext) AS cantidadSalida, " +
+            "(SELECT IFNULL(SUM(d.cantidad), 0) FROM detallenotaingreso d JOIN notaingreso n ON n.codNotaIngreso = d.codNotaIngreso WHERE n.codTransferencia = @ext) AS cantidadIngreso, " +
+            "(SELECT estado FROM req_almacen WHERE id_req_almacen = @req) AS estadoReq",
+            new { ext = idExtorno, req = codReq }).First();
+        if (fila == null)
+        {
+            return Fallo("No se pudo revisar la devolución. Avise a sistemas.");
+        }
+
+        decimal cantidad = 0m;
+        foreach (Dictionary<string, object> linea in lineas)
+        {
+            cantidad += linea.Valor<decimal>("cantidad");
+        }
+
+        bool cuadra = fila.Valor<int>("salidas") == 1
+            && fila.Valor<int>("ingresos") == 1
+            && fila.Valor<int>("lineasSalida") == lineas.Count
+            && fila.Valor<int>("lineasIngreso") == lineas.Count
+            && fila.Valor<decimal>("cantidadSalida") == cantidad
+            && fila.Valor<decimal>("cantidadIngreso") == cantidad
+            && fila.Valor<int>("estadoReq") == ReqVentaReglas.Anulado;
+        if (!cuadra)
+        {
+            return Fallo("Al revisar, lo registrado no coincide con lo que debía devolverse. Avise a sistemas.");
+        }
+
+        if (PedidoFacturado(consultor, codReq))
+        {
+            return new ResultadoAnulacion(true, string.Empty);
+        }
+
+        foreach (KeyValuePair<int, decimal> antes in disponiblesAntes)
+        {
+            Dictionary<string, object> stock = consultor.Consultar(
+                "SELECT stockdisponible FROM productoalmacen WHERE codProducto = @prod AND codAlmacen = @alm",
+                new { prod = antes.Key, alm = almacenSolicitante }).First();
+            if (stock == null || stock.Valor<decimal>("stockdisponible") < Math.Min(0m, antes.Value))
+            {
+                return Fallo("Al revisar, " + ReqVentaNombres.Producto(consultor, antes.Key) + " quedaría con stock disponible negativo en " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + ".");
+            }
+        }
+
+        return new ResultadoAnulacion(true, string.Empty);
     }
 
     private static ResultadoAnulacion ValidarYBloquearStock(
         IConsultor consultor,
         List<Dictionary<string, object>> lineas,
         int almacenSolicitante,
-        int almacenDespacho)
+        int almacenDespacho,
+        out Dictionary<int, decimal> disponiblesAntes)
     {
+        disponiblesAntes = new Dictionary<int, decimal>();
+
         // Ordenamos los productos por (almacen, producto) para evitar interbloqueos
         SortedSet<int> productos = new SortedSet<int>();
         foreach (Dictionary<string, object> linea in lineas)
@@ -223,7 +299,7 @@ public static class ReqVentaAnulacionConExtorno
                 new { prod = prod, alm = almacenSolicitante }).First();
             if (fila == null)
             {
-                return Fallo("No existe registro de producto " + prod + " en el almacén solicitante " + almacenSolicitante + ".");
+                return Fallo(ReqVentaNombres.Producto(consultor, prod) + " no tiene stock registrado en " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + ".");
             }
         }
 
@@ -235,14 +311,14 @@ public static class ReqVentaAnulacionConExtorno
                 new { prod = prod, alm = almacenDespacho }).First();
             if (fila == null)
             {
-                return Fallo("No existe registro de producto " + prod + " en el almacén de despacho " + almacenDespacho + ".");
+                return Fallo(ReqVentaNombres.Producto(consultor, prod) + " no tiene stock registrado en el almacén de despacho (" + ReqVentaNombres.Almacen(consultor, almacenDespacho) + ").");
             }
         }
 
         Dictionary<int, int> unidadesBase = LeerUnidadesBase(consultor, productos, almacenSolicitante);
         if (unidadesBase == null)
         {
-            return Fallo("No se pudo leer la unidad base de los productos del almacén solicitante " + almacenSolicitante + ".");
+            return Fallo("No se pudo leer la unidad de los productos en " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + ". Avise a sistemas.");
         }
 
         Dictionary<int, decimal> requeridos = new Dictionary<int, decimal>();
@@ -270,8 +346,9 @@ public static class ReqVentaAnulacionConExtorno
             }
         }
 
-        // El trigger de detallenotasalida con transacción 15 descuenta stockactual Y stockdisponible
-        // con cantidad por factor; por eso se exige que AMBAS columnas cubran el total por producto.
+        // Solo se exige stock actual: un disponible en cero suele ser la reserva de este mismo requerimiento.
+        // Un pedido facturado tampoco bloquea (decisión del usuario, 2026-12-23), aunque en ese caso el trigger
+        // no repone el disponible y este puede quedar negativo.
         foreach (KeyValuePair<int, decimal> par in requeridos)
         {
             Dictionary<string, object> pa = consultor.Consultar(
@@ -279,25 +356,36 @@ public static class ReqVentaAnulacionConExtorno
                 new { prod = par.Key, alm = almacenSolicitante }).First();
             if (pa == null)
             {
-                return Fallo("No existe registro de producto " + par.Key + " en el almacén solicitante " + almacenSolicitante + ".");
+                return Fallo(ReqVentaNombres.Producto(consultor, par.Key) + " no tiene stock registrado en " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + ".");
             }
 
             object actualObj = pa["stockactual"];
             object disponibleObj = pa["stockdisponible"];
             if (actualObj == null || actualObj == DBNull.Value || disponibleObj == null || disponibleObj == DBNull.Value)
             {
-                return Fallo("El stock del producto " + par.Key + " en el almacén solicitante " + almacenSolicitante + " es NULL.");
+                return Fallo("El stock de " + ReqVentaNombres.Producto(consultor, par.Key) + " en " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + " está vacío. Avise a sistemas.");
             }
 
             decimal stockActual = Convert.ToDecimal(actualObj);
             decimal stockDisponible = Convert.ToDecimal(disponibleObj);
-            if (stockActual < par.Value || stockDisponible < par.Value)
+            disponiblesAntes[par.Key] = stockDisponible;
+            if (stockActual < par.Value)
             {
-                return Fallo("Stock insuficiente para el producto " + par.Key + " en almacén solicitante " + almacenSolicitante + ". Stock actual: " + stockActual + ", disponible: " + stockDisponible + ", requerido: " + par.Value + ".");
+                return Fallo("Stock insuficiente de " + ReqVentaNombres.Producto(consultor, par.Key) + ": en " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + " hay " + ReqVentaNombres.Cantidad(stockActual) + " y se necesitan " + ReqVentaNombres.Cantidad(par.Value) + " para la devolución.");
             }
         }
 
         return new ResultadoAnulacion(true, string.Empty);
+    }
+
+    // La misma condición que usa el trigger ActualizaDisponibleAprobarTransferencia para no reponer el disponible.
+    private static bool PedidoFacturado(IConsultor consultor, int codReq)
+    {
+        Dictionary<string, object> fila = consultor.Consultar(
+            "SELECT COUNT(*) AS facturas FROM factura_venta f INNER JOIN req_almacen r ON f.codPedido = r.codPedidoVenta " +
+            "WHERE r.id_req_almacen = @id",
+            new { id = codReq }).First();
+        return fila != null && fila.Valor<int>("facturas") > 0;
     }
 
     private static Dictionary<int, int> LeerUnidadesBase(IConsultor consultor, SortedSet<int> productos, int almacen)
@@ -339,7 +427,7 @@ public static class ReqVentaAnulacionConExtorno
             new { prod = prod, um = unidadIngresada, @base = unidadBase }).First();
         if (fRow == null || fRow["factor"] == null || fRow["factor"] == DBNull.Value)
         {
-            mensajeError = "No existe factor de conversión para el producto " + prod + " de unidad " + unidadIngresada + " a unidad base " + unidadBase + ".";
+            mensajeError = ReqVentaNombres.Producto(consultor, prod) + " no tiene configurada la conversión de unidades. Avise a sistemas.";
             factor = 0m;
             return false;
         }
@@ -357,14 +445,14 @@ public static class ReqVentaAnulacionConExtorno
             new { id = idExtorno }).First();
         if (estado == null)
         {
-            return Fallo("No se encontró la transferencia de extorno " + idExtorno + " tras aprobar.");
+            return Fallo("No se pudo confirmar la aprobación de la devolución. Avise a sistemas.");
         }
 
         int pendiente = estado.Valor<int>("pendiente");
         int estadoTrnas = estado.Valor<int>("EstadoTrnas");
         if (pendiente != 0 || estadoTrnas != 1)
         {
-            return Fallo("La aprobación del extorno " + idExtorno + " no surtió efecto (pendiente=" + pendiente + ", EstadoTrnas=" + estadoTrnas + ").");
+            return Fallo("No se pudo completar la aprobación de la devolución. Avise a sistemas.");
         }
 
         return new ResultadoAnulacion(true, string.Empty);
@@ -464,7 +552,7 @@ public static class ReqVentaAnulacionConExtorno
 
             if (res == null || res["newid"] == null || Convert.ToInt32(res["newid"]) == 0)
             {
-                return Fallo("Fallo al guardar detalle de transferencia para producto " + prod + " (newid = 0).");
+                return Fallo("No se pudo agregar " + ReqVentaNombres.Producto(consultor, prod) + " a la devolución.");
             }
         }
 
@@ -516,11 +604,15 @@ public static class ReqVentaAnulacionConExtorno
         int idNotaSalida,
         List<Dictionary<string, object>> lineasOriginal,
         int almacenSolicitante,
-        int codUser)
+        int codUser,
+        IProgress<PasoOperacion> progreso)
     {
+        int indice = 0;
         foreach (Dictionary<string, object> linea in lineasOriginal)
         {
             int prod = linea.Valor<int>("codProducto");
+            string clave = TransferenciaAtencionTextos.ClaveSalidaProducto(indice++);
+            Informar(progreso, clave, EstadoPaso.EnCurso);
             Dictionary<string, object> res = consultor.Consultar(
                 "SET @newid = 0; " +
                 "CALL GuardaDetalleSalida(@codpro, @codnota, @codalma, 0, 0, 0, @unidad, @serielote, @canti, @precio, @subtotal, " +
@@ -550,8 +642,10 @@ public static class ReqVentaAnulacionConExtorno
 
             if (res == null || res["newid"] == null || Convert.ToInt32(res["newid"]) == 0)
             {
-                return Fallo("Fallo al guardar detalle de nota de salida para producto " + prod + " (newid = 0).");
+                return Fallo("No se pudo sacar " + ReqVentaNombres.Producto(consultor, prod) + " de " + ReqVentaNombres.Almacen(consultor, almacenSolicitante) + ". Revise que haya stock.");
             }
+
+            Informar(progreso, clave, EstadoPaso.Listo);
         }
 
         return new ResultadoAnulacion(true, string.Empty);
@@ -598,11 +692,15 @@ public static class ReqVentaAnulacionConExtorno
         List<Dictionary<string, object>> lineasOriginal,
         int almacenDespacho,
         int monedaCabecera,
-        int codUser)
+        int codUser,
+        IProgress<PasoOperacion> progreso)
     {
+        int indice = 0;
         foreach (Dictionary<string, object> linea in lineasOriginal)
         {
             int prod = linea.Valor<int>("codProducto");
+            string clave = TransferenciaAtencionTextos.ClaveIngresoProducto(indice++);
+            Informar(progreso, clave, EstadoPaso.EnCurso);
             Dictionary<string, object> res = consultor.Consultar(
                 "SET @newid = 0; " +
                 "CALL GuardaDetalleIngreso(@codpro, @codnota, @codalma, @moneda, @unidad, @serielote, @canti, @precio, @subtotal, " +
@@ -632,8 +730,10 @@ public static class ReqVentaAnulacionConExtorno
 
             if (res == null || res["newid"] == null || Convert.ToInt32(res["newid"]) == 0)
             {
-                return Fallo("Fallo al guardar detalle de nota de ingreso para producto " + prod + " (newid = 0).");
+                return Fallo("No se pudo ingresar " + ReqVentaNombres.Producto(consultor, prod) + " a " + ReqVentaNombres.Almacen(consultor, almacenDespacho) + ".");
             }
+
+            Informar(progreso, clave, EstadoPaso.Listo);
         }
 
         return new ResultadoAnulacion(true, string.Empty);

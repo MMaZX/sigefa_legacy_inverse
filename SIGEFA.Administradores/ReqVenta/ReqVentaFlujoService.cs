@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SIGEFA.Administradores.TransferenciaAtencion;
 using SIGEFA.Conexion;
 
 namespace SIGEFA.Administradores.ReqVenta;
@@ -23,42 +24,58 @@ public static class ReqVentaFlujoService
         public ResultadoAnulacion Resultado { get; }
     }
 
-    // Reenvía cada paso al progreso real y recuerda el último estado por clave.
-    // Así el servicio puede cerrar MarcarAnulado en Error cuando la anulación
-    // falla antes de cerrarlo, sin duplicarlo si ya quedó en Error.
+    // Pasa los avisos de las anulaciones por el mismo medidor de transferencias (Avance): segundos por paso y,
+    // si algo falla, un solo paso en Error y el resto en Pendiente. Los productos sin línea en el diálogo se ignoran.
     private sealed class SeguimientoProgreso : IProgress<PasoOperacion>
     {
-        private readonly IProgress<PasoOperacion> _destino;
-        private readonly Dictionary<string, EstadoPaso> _estados = new Dictionary<string, EstadoPaso>(StringComparer.Ordinal);
+        private readonly HashSet<string> _claves = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Avance _avance;
+        private bool _iniciado;
 
-        public SeguimientoProgreso(IProgress<PasoOperacion> destino)
+        public SeguimientoProgreso(IProgress<PasoOperacion> destino, IReadOnlyList<PasoOperacion> pasos)
         {
-            _destino = destino;
+            var catalogo = new List<PasoOperacion>(pasos ?? ReqVentaTextos.PasosAnulacionConExtorno());
+            if (pasos == null)
+            {
+                catalogo.AddRange(ReqVentaTextos.PasosAnulacionPendiente());
+            }
+
+            foreach (PasoOperacion paso in catalogo)
+            {
+                _claves.Add(paso.Clave);
+            }
+
+            _avance = new Avance(destino, catalogo, unSoloError: true);
         }
 
+        // El Error de cada anulación se omite: Fallar marca el paso en curso con el motivo final.
         public void Report(PasoOperacion paso)
         {
-            if (paso == null)
+            if (paso == null || !_claves.Contains(paso.Clave))
             {
                 return;
             }
 
-            _estados[paso.Clave] = paso.Estado;
-            if (_destino != null)
+            switch (paso.Estado)
             {
-                _destino.Report(paso);
+                case EstadoPaso.EnCurso:
+                    _iniciado = true;
+                    _avance.Iniciar(paso.Clave);
+                    break;
+                case EstadoPaso.Listo:
+                    _avance.Terminar(paso.Clave);
+                    break;
             }
         }
 
-        public bool EstaCerrado(string clave)
+        public void Fallar(string motivo)
         {
-            EstadoPaso estado;
-            if (!_estados.TryGetValue(clave, out estado))
+            if (!_iniciado)
             {
-                return false;
+                Report(ReqVentaTextos.Paso(ReqVentaTextos.ComprobarRequerimiento, EstadoPaso.EnCurso));
             }
 
-            return estado == EstadoPaso.Listo || estado == EstadoPaso.Error;
+            _avance.Fallar(motivo);
         }
     }
 
@@ -68,11 +85,11 @@ public static class ReqVentaFlujoService
         return Anular(codReq, codUser, null);
     }
 
-    // Anula informando cada paso al progreso (puede ser null). MarcarAnulado queda
-    // Listo solo cuando la transacción ya confirmó; ante cualquier fallo queda en Error.
-    public static ResultadoAnulacion Anular(int codReq, int codUser, IProgress<PasoOperacion> progreso)
+    // Anula informando cada paso al progreso (puede ser null). "Guardar todo" queda Listo solo cuando la
+    // transacción ya confirmó. pasos es la lista que muestra el diálogo; sin ella se usa la lista sin productos.
+    public static ResultadoAnulacion Anular(int codReq, int codUser, IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> pasos = null)
     {
-        return Anular(codReq, codUser, BuscarUsuario, Db.Transaccion<ResultadoAnulacion>, ReqVentaRegistroErrores.Registrar, progreso);
+        return Anular(codReq, codUser, BuscarUsuario, Db.Transaccion<ResultadoAnulacion>, ReqVentaRegistroErrores.Registrar, progreso, pasos);
     }
 
     // Login del usuario (columna usuario.usuario) por su código real, usuario.codUsuario. No confundir con la columna
@@ -99,9 +116,10 @@ public static class ReqVentaFlujoService
         Func<int, string> buscarUsuario,
         Func<Func<IConsultor, ResultadoAnulacion>, ResultadoAnulacion> transaccion,
         Action<string> registrar,
-        IProgress<PasoOperacion> progreso = null)
+        IProgress<PasoOperacion> progreso = null,
+        IReadOnlyList<PasoOperacion> pasos = null)
     {
-        SeguimientoProgreso seguimiento = new SeguimientoProgreso(progreso);
+        SeguimientoProgreso seguimiento = new SeguimientoProgreso(progreso, pasos);
         if (transaccion == null)
         {
             return FalloConPaso(seguimiento, "El ejecutor de la transacción es obligatorio.");
@@ -118,13 +136,18 @@ public static class ReqVentaFlujoService
         }
 
         ResultadoAnulacion resultado = EjecutarRevirtiendoSiFalla(codReq, codUser, transaccion, seguimiento);
+        if (!resultado.Ok)
+        {
+            resultado = Fallo(resultado.Mensaje.TrimEnd() + " No se guardó nada.");
+        }
+
         if (resultado.Ok)
         {
-            seguimiento.Report(ReqVentaTextos.Paso(ReqVentaTextos.MarcarAnulado, EstadoPaso.Listo));
+            seguimiento.Report(ReqVentaTextos.Paso(ReqVentaTextos.Confirmar, EstadoPaso.Listo));
         }
         else
         {
-            CerrarMarcarAnuladoEnError(seguimiento, resultado.Mensaje);
+            seguimiento.Fallar(resultado.Mensaje);
             Registrar(registrar, codReq, DescribirUsuario(codUser, buscarUsuario), resultado.Mensaje);
         }
 
@@ -162,6 +185,8 @@ public static class ReqVentaFlujoService
             throw new AnulacionRevertidaException(resultado);
         }
 
+        // Al salir de aquí el ejecutor confirma la transacción.
+        progreso.Report(ReqVentaTextos.Paso(ReqVentaTextos.Confirmar, EstadoPaso.EnCurso));
         return resultado;
     }
 
@@ -245,22 +270,11 @@ public static class ReqVentaFlujoService
         return string.Join(" <- ", partes.ToArray());
     }
 
-    // Fallo que además deja MarcarAnulado en Error si aún no se cerró.
+    // Fallo antes de abrir la transacción: también queda marcado en el diálogo.
     private static ResultadoAnulacion FalloConPaso(SeguimientoProgreso seguimiento, string mensaje)
     {
-        CerrarMarcarAnuladoEnError(seguimiento, mensaje);
+        seguimiento.Fallar(mensaje);
         return Fallo(mensaje);
-    }
-
-    // Garantiza MarcarAnulado en Error al salir con fallo, salvo que ya esté cerrado.
-    private static void CerrarMarcarAnuladoEnError(SeguimientoProgreso seguimiento, string motivo)
-    {
-        if (seguimiento == null || seguimiento.EstaCerrado(ReqVentaTextos.MarcarAnulado))
-        {
-            return;
-        }
-
-        seguimiento.Report(ReqVentaTextos.Paso(ReqVentaTextos.MarcarAnulado, EstadoPaso.Error, motivo));
     }
 
     private static ResultadoAnulacion Fallo(string mensaje)

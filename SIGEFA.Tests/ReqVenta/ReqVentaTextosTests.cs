@@ -13,7 +13,7 @@ public class ReqVentaTextosTests
 {
     // La anulación directa de un pendiente tiene 4 pasos, en este orden.
     [Fact]
-    public void PasosAnulacionPendiente_TieneCuatroPasosEnOrdenEsperado()
+    public void PasosAnulacionPendiente_TerminaRevisandoYGuardando()
     {
         IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAnulacionPendiente();
 
@@ -23,15 +23,17 @@ public class ReqVentaTextosTests
             ReqVentaTextos.RechazarTransferencias,
             ReqVentaTextos.DevolverReservas,
             ReqVentaTextos.MarcarAnulado,
+            "VerificarRegistro",
+            "ConfirmarCambios",
         };
 
-        Assert.Equal(4, pasos.Count);
+        Assert.Equal(6, pasos.Count);
         Assert.Equal(esperadas, pasos.Select(paso => paso.Clave).ToArray());
     }
 
     // La anulación con extorno tiene 7 pasos, en este orden.
     [Fact]
-    public void PasosAnulacionConExtorno_TieneSietePasosEnOrdenEsperado()
+    public void PasosAnulacionConExtorno_TerminaRevisandoYGuardando()
     {
         IReadOnlyList<PasoOperacion> pasos = ReqVentaTextos.PasosAnulacionConExtorno();
 
@@ -44,9 +46,11 @@ public class ReqVentaTextosTests
             ReqVentaTextos.RegistrarIngreso,
             ReqVentaTextos.AprobarExtorno,
             ReqVentaTextos.MarcarAnulado,
+            "VerificarRegistro",
+            "ConfirmarCambios",
         };
 
-        Assert.Equal(7, pasos.Count);
+        Assert.Equal(9, pasos.Count);
         Assert.Equal(esperadas, pasos.Select(paso => paso.Clave).ToArray());
     }
 
@@ -85,7 +89,9 @@ public class ReqVentaTextosTests
         string[] prohibidos =
         {
             "CALL",
-            "Guarda",
+            "GuardaNota",
+            "GuardaDetalle",
+            "GuardaTransferencia",
             "req_almacen",
             "productoalmacen",
             "detallenota",
@@ -114,12 +120,11 @@ public class ReqVentaTextosTests
         Assert.Contains("transferencias", pendiente, StringComparison.OrdinalIgnoreCase);
 
         IReadOnlyList<PasoOperacion> extorno = ReqVentaTextos.PasosAnulacionConExtorno();
-        Assert.Contains("transferencia de devolución", TextoDe(extorno, ReqVentaTextos.CrearExtorno), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("nota de salida", TextoDe(extorno, ReqVentaTextos.RegistrarSalida), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("almacén solicitante", TextoDe(extorno, ReqVentaTextos.RegistrarSalida), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("nota de ingreso", TextoDe(extorno, ReqVentaTextos.RegistrarIngreso), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("almacén de despacho", TextoDe(extorno, ReqVentaTextos.RegistrarIngreso), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("transferencia de devolución", TextoDe(extorno, ReqVentaTextos.AprobarExtorno), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Crear la devolución", TextoDe(extorno, ReqVentaTextos.CrearExtorno));
+        Assert.Equal("Salida del almacén solicitante", TextoDe(extorno, ReqVentaTextos.RegistrarSalida));
+        Assert.Equal("Ingreso al almacén de despacho", TextoDe(extorno, ReqVentaTextos.RegistrarIngreso));
+        Assert.Equal("Revisar que todo quedó bien", TextoDe(extorno, "VerificarRegistro"));
+        Assert.Equal("Guardar todo", TextoDe(extorno, "ConfirmarCambios"));
     }
 
     private static string TextoDe(IReadOnlyList<PasoOperacion> pasos, string clave)

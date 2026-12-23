@@ -25,10 +25,14 @@ internal sealed class Avance
     private readonly List<string> _hechos = new List<string>();
     private readonly Dictionary<string, Stopwatch> _relojes = new Dictionary<string, Stopwatch>();
     private readonly Dictionary<string, double> _segundos = new Dictionary<string, double>();
+    private readonly List<string> _abiertos = new List<string>();
+    private readonly bool _unSoloError;
     private string _actual;
 
-    public Avance(IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> catalogo)
+    // Con unSoloError, los pasos abiertos que no fallaron (el encabezado de un producto) vuelven a Pendiente.
+    public Avance(IProgress<PasoOperacion> progreso, IReadOnlyList<PasoOperacion> catalogo, bool unSoloError = false)
     {
+        _unSoloError = unSoloError;
         _progreso = progreso;
         _catalogo = catalogo;
     }
@@ -36,6 +40,7 @@ internal sealed class Avance
     public void Iniciar(string clave)
     {
         _actual = clave;
+        _abiertos.Add(clave);
         _relojes[clave] = Stopwatch.StartNew();
         Informar(clave, EstadoPaso.EnCurso, null);
     }
@@ -43,6 +48,7 @@ internal sealed class Avance
     public void Terminar(string clave)
     {
         _hechos.Add(clave);
+        _abiertos.Remove(clave);
         Detener(clave);
         Informar(clave, EstadoPaso.Listo, null);
     }
@@ -52,6 +58,18 @@ internal sealed class Avance
         foreach (string clave in _hechos)
         {
             Informar(clave, EstadoPaso.Pendiente, "Se revirtió: no quedó guardado.");
+        }
+
+        if (_unSoloError)
+        {
+            foreach (string clave in _abiertos)
+            {
+                if (clave != _actual)
+                {
+                    Detener(clave);
+                    Informar(clave, EstadoPaso.Pendiente, null);
+                }
+            }
         }
 
         if (_actual != null)
