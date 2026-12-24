@@ -1371,7 +1371,8 @@ public class frmNotadeCredito : Office2007Form
 									}
 									else
 									{
-										MessageBox.Show("Requerimiento de Almacen No A Sido Anulado", "Requerimiento No Encontrado", MessageBoxButtons.OK, MessageBoxIcon.Hand);
+										// Venta directa sin requerimiento de almacen: no hay transferencia que extornar.
+										// La NC y el despacho ya quedaron anulados, por lo que no es un error.
 									}
 								}
 								else
