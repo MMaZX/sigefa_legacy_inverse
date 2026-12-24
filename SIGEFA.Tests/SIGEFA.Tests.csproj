@@ -69,4 +69,8 @@
   <ItemGroup>
     <Compile Include="..\SIGEFA.Administradores\TransferenciaAtencion\*.cs" Link="TransferenciaAtencion\%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- Anular venta sin nota de credito en una sola transaccion (usa Db, ReqVenta y TransferenciaAtencion) -->
+  <ItemGroup>
+    <Compile Include="..\SIGEFA.Administradores\AnulacionVenta\*.cs" Link="AnulacionVenta\%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

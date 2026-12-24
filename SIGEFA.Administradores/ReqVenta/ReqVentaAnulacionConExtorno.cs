@@ -21,6 +21,27 @@ public static class ReqVentaAnulacionConExtorno
     // MarcarAnulado solo se inicia aquí: lo marca Listo el servicio tras confirmar.
     public static ResultadoAnulacion AnularConExtorno(IConsultor consultor, int codReq, int codUser, IProgress<PasoOperacion> progreso = null)
     {
+        return Validar(consultor, codReq, codUser, progreso, false);
+    }
+
+    // Entrada para anular una venta: el requerimiento ya facturado puede estar en cualquier estado sin anular
+    // (lo habitual es 11) y solo cuenta la transferencia aprobada.
+    public static ResultadoAnulacion AnularDesdeVenta(IConsultor consultor, int codReq, int codUser, IProgress<PasoOperacion> progreso = null)
+    {
+        return Validar(consultor, codReq, codUser, progreso, true);
+    }
+
+    // Transferencia original que la anulación de una venta debe devolver: aprobada, activa y sin extorno.
+    internal static bool PorDevolverDeVenta(Dictionary<string, object> transferencia)
+    {
+        return !transferencia.Valor<bool>("tiene_extorno")
+            && transferencia.Valor<int>("estado") == 1
+            && transferencia.Valor<int>("pendiente") == 0;
+    }
+
+    private static ResultadoAnulacion Validar(
+        IConsultor consultor, int codReq, int codUser, IProgress<PasoOperacion> progreso, bool desdeVenta)
+    {
         if (consultor == null)
         {
             return Fallo("El consultor es obligatorio.");
@@ -38,7 +59,7 @@ public static class ReqVentaAnulacionConExtorno
 
         try
         {
-            return Ejecutar(consultor, codReq, codUser, progreso);
+            return Ejecutar(consultor, codReq, codUser, progreso, desdeVenta);
         }
         catch (Exception ex)
         {
@@ -46,7 +67,8 @@ public static class ReqVentaAnulacionConExtorno
         }
     }
 
-    private static ResultadoAnulacion Ejecutar(IConsultor consultor, int codReq, int codUser, IProgress<PasoOperacion> progreso)
+    private static ResultadoAnulacion Ejecutar(
+        IConsultor consultor, int codReq, int codUser, IProgress<PasoOperacion> progreso, bool desdeVenta)
     {
         Informar(progreso, ReqVentaTextos.ComprobarRequerimiento, EstadoPaso.EnCurso);
 
@@ -60,12 +82,10 @@ public static class ReqVentaAnulacionConExtorno
         int tipoReq = requerimiento.Valor<int>("tipo_req");
         int estado = requerimiento.Valor<int>("estado");
         DecisionAnulacion decision = ReqVentaReglas.Evaluar(tipoReq, estado);
-        switch (decision.Accion)
+        bool admitido = desdeVenta ? estado != ReqVentaReglas.Anulado : decision.Accion == AccionAnulacion.AnularConExtorno;
+        if (!admitido)
         {
-            case AccionAnulacion.AnularConExtorno:
-                break;
-            default:
-                return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, decision.Motivo);
+            return FalloDePaso(progreso, ReqVentaTextos.ComprobarRequerimiento, decision.Motivo);
         }
 
         // 2. Tomar la transferencia original con ObtenerTransferencias bloqueando con FOR UPDATE
@@ -73,8 +93,8 @@ public static class ReqVentaAnulacionConExtorno
         List<Dictionary<string, object>> vigentesSinExtorno = new List<Dictionary<string, object>>();
         foreach (Dictionary<string, object> t in transferencias)
         {
-            bool tieneExtorno = t.Valor<bool>("tiene_extorno");
-            if (!tieneExtorno)
+            bool vigente = desdeVenta ? PorDevolverDeVenta(t) : !t.Valor<bool>("tiene_extorno");
+            if (vigente)
             {
                 vigentesSinExtorno.Add(t);
             }

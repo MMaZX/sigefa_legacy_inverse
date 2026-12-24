@@ -8,12 +8,16 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Transactions;
 using System.Windows.Forms;
 using DataGridViewAutoFilter;
 using DevComponents.DotNetBar;
 using DocumentFormat.OpenXml.Spreadsheet;
 using SIGEFA.Administradores;
+using SIGEFA.Administradores.AnulacionVenta;
+using SIGEFA.Administradores.ReqVenta;
+using SIGEFA.Conexion;
 using SIGEFA.Entidades;
 using SIGEFA.SunatFacElec;
 using SpreadsheetLight;
@@ -520,7 +524,11 @@ public class frmVentas : Office2007Form
 					frm.tipoVentanaAAsignarUsuario = 6;
 					frm.ventanaVentas = this;
 					DialogResult dr = frm.ShowDialog();
-					if (dr == DialogResult.OK && usuario_click != null)
+					if (dr == DialogResult.OK && usuario_click != null && System.Configuration.ConfigurationManager.AppSettings["VentaCierreRuta"] == "nueva")
+					{
+						anularVentaRutaNueva(codFacturaVenta, usuario_click.CodUsuario);
+					}
+					else if (dr == DialogResult.OK && usuario_click != null)
 					{
 						switch (admdespacho.VerificaEntregasActivasRespectoADespacho(1, venta.CodFacturaVenta))
 						{
@@ -706,6 +714,42 @@ public class frmVentas : Office2007Form
 		else if (Convert.ToInt32(cmbAlmacenes.SelectedValue) == 0)
 		{
 			MessageBox.Show("Seleccione un almacen...", "Advertencia", MessageBoxButtons.OK, MessageBoxIcon.Exclamation);
+		}
+	}
+
+	// Anula la venta en una sola transacción mostrando los pasos; la ventana informa el resultado.
+	private void anularVentaRutaNueva(int codFacturaVenta, int codUsuarioAutoriza)
+	{
+		AnulacionVentaDatos datos = new AnulacionVentaDatos
+		{
+			CodFacturaVenta = codFacturaVenta,
+			CodAlmacen = Convert.ToInt32(cmbAlmacenes.SelectedValue),
+			CodUsuarioAutoriza = codUsuarioAutoriza,
+			CodUsuarioSesion = frmLogin.iCodUser,
+			CodAlmacenSesion = frmLogin.iCodAlmacen,
+			FactorIgv = Convert.ToDouble(frmLogin.Configuracion.IGV / 100.0 + 1.0)
+		};
+		try
+		{
+			Db.Transaccion(tx => { datos.Cargar(tx); });
+		}
+		catch (Exception ex)
+		{
+			ReqVentaRegistroErrores.Registrar("Anulación de venta | Venta: " + codFacturaVenta + " | No se pudo preparar: " + ex.Message);
+			MessageBox.Show(ex.Message, "No se pudo preparar la anulación", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			return;
+		}
+
+		using (frmProgresoOperacion dialogo = new frmProgresoOperacion(
+			"Anulando la venta",
+			"Anulando la venta...",
+			AnulacionVentaTextos.Pasos(datos).ToList(),
+			progreso => AnulacionVentaService.Anular(datos, progreso),
+			anchoExtra: 200,
+			altoExtra: 130,
+			mostrarTiempo: true))
+		{
+			dialogo.ShowDialog(this);
 		}
 	}
 
